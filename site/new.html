@@ -247,9 +247,14 @@
       font-size: 11px;
       color: var(--text-dim);
       margin-top: 0.25rem;
-      flex-wrap: wrap;
     }
-    .curator-meta .dot { opacity: 0.5; }
+    /* each item draws its separator in its own left padding; the list is
+       pulled left by that padding and clipped, so an item that starts a
+       wrapped line shows no separator */
+    .meta-items { overflow: hidden; min-width: 0; }
+    .meta-list { display: flex; flex-wrap: wrap; margin-left: -1.1em; }
+    .meta-item { position: relative; padding-left: 1.1em; }
+    .meta-item::before { content: '·'; position: absolute; left: 0.25em; opacity: 0.5; }
 
     /* their newest posts, one title per line */
     .samples {
@@ -464,6 +469,20 @@
     var requestSeq = 0;
     var handleCache = new Map();
     var profileCache = new Map();
+    // did → topic label, from the atlas build (scripts/atlas_authors.py)
+    var topicByDid = null;
+    fetch('/atlas-authors.json')
+      .then(function(r) { if (!r.ok) throw new Error('http ' + r.status); return r.json(); })
+      .then(function(data) {
+        var map = new Map();
+        Object.keys(data.authors || {}).forEach(function(did) {
+          var label = (data.topics || [])[data.authors[did]];
+          if (label) map.set(did, label);
+        });
+        topicByDid = map;
+        applyTopics();
+      })
+      .catch(function() {});
 
     function avatarHtml(did) {
       return '<div class="row-avatar loading" data-avatar-did="' + escapeHtml(did) + '"></div>';
@@ -524,7 +543,9 @@
 
       var meta = [sinceLabel(p.firstAt)];
       if (readers) meta.push(posts.toLocaleString() + (posts === 1 ? ' post' : ' posts'));
-      var metaHtml = meta.filter(Boolean).map(escapeHtml).join(' <span class="dot">·</span> ');
+      var metaHtml = '<span class="meta-items"><span class="meta-list">' + meta.filter(Boolean).map(function(m) {
+        return '<span class="meta-item">' + escapeHtml(m) + '</span>';
+      }).join('') + '</span></span>';
 
       var samples = '';
       if (readers && p.samples && p.samples.length) {
@@ -579,6 +600,7 @@
         list.insertAdjacentHTML('beforeend', '<div class="load-more"><button onclick="loadMore()">load more</button></div>');
       }
 
+      applyTopics();
       resolveRowProfiles(rows);
       wireRowActions(list);
     }
@@ -598,6 +620,18 @@
         dids.forEach(function(d) { if (!profileCache.has(d)) profileCache.set(d, {}); });
         applyHandles();
         applyAvatars();
+      });
+    }
+
+    function applyTopics() {
+      if (!topicByDid) return;
+      document.querySelectorAll('.row[data-did]').forEach(function(row) {
+        if (row.dataset.topicApplied) return;
+        row.dataset.topicApplied = '1';
+        var topic = topicByDid.get(row.dataset.did);
+        var items = row.querySelector('.meta-list');
+        if (!topic || !items) return;
+        items.insertAdjacentHTML('beforeend', '<span class="meta-item topic">' + escapeHtml(topic) + '</span>');
       });
     }
 
