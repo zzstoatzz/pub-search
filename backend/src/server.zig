@@ -19,6 +19,7 @@ const recommended = @import("server/recommended.zig");
 const curators = @import("server/curators.zig");
 const recommenders = @import("server/recommenders.zig");
 const subscribed = @import("server/subscribed.zig");
+const new_publishers = @import("server/new_publishers.zig");
 const subscribers = @import("server/subscribers.zig");
 const wrapped_ep = @import("server/wrapped.zig");
 const labeler = @import("labeler.zig");
@@ -28,6 +29,7 @@ const policy = @import("policy.zig");
 pub const initRecommendedCache = recommended.init;
 pub const initCuratorsCache = curators.init;
 pub const initSubscribedCache = subscribed.init;
+pub const initNewPublishersCache = new_publishers.init;
 pub const initDashboardCache = dashboard.initCache;
 pub const initTagsCache = TagsCache.init;
 pub const initPopularCache = PopularCache.init;
@@ -202,6 +204,8 @@ fn handleRequest(server: *http.Server, request: *http.Server.Request, io: Io) !v
         try handleSubscribed(request, target, io);
     } else if (mem.eql(u8, path, "/subscribers")) {
         try handleSubscribers(request, target);
+    } else if (mem.eql(u8, path, "/new-publishers")) {
+        try handleNewPublishers(request, target);
     } else if (mem.eql(u8, path, "/wrapped")) {
         try handleWrapped(request, target, io);
     } else if (mem.eql(u8, path, "/document")) {
@@ -840,6 +844,45 @@ fn handleSubscribed(request: *http.Server.Request, target: []const u8, io: Io) !
     }
 
     const sliced = try subscribed.sliceJson(alloc, snapshot.?, limit, offset);
+    try sendJson(request, sliced);
+}
+
+/// /new-publishers — authors whose first record landed inside `since=`
+/// (`14d|30d|90d`). `view=readers` ranks the ones other people have recommended
+/// or subscribed to; `view=posts` ranks everyone by volume. Cached per
+/// (view, window); the cold path computes from the local replica.
+fn handleNewPublishers(request: *http.Server.Request, target: []const u8) !void {
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const span = logfire.span("http.new_publishers", .{});
+    defer span.end();
+
+    const limit_str = parseQueryParam(alloc, target, "limit") catch null;
+    const offset_str = parseQueryParam(alloc, target, "offset") catch null;
+    const since_str = parseQueryParam(alloc, target, "since") catch null;
+    const view_str = parseQueryParam(alloc, target, "view") catch null;
+    const limit: usize = if (limit_str) |s| std.fmt.parseInt(usize, s, 10) catch 20 else 20;
+    const offset: usize = if (offset_str) |s| std.fmt.parseInt(usize, s, 10) catch 0 else 0;
+    const window = new_publishers.Window.fromString(since_str);
+    const view = new_publishers.View.fromString(view_str);
+    span.setAttribute("window", window.slug());
+    span.setAttribute("view", view.slug());
+
+    var snapshot = try new_publishers.snapshot(view, window, alloc);
+    if (snapshot != null) {
+        span.setAttribute("cache", "hit");
+    } else {
+        span.setAttribute("cache", "cold");
+        const fresh = new_publishers.fetch(alloc, view, window) catch {
+            try sendJson(request, "{\"error\":\"new publishers unavailable\"}");
+            return;
+        };
+        snapshot = try alloc.dupe(u8, fresh);
+    }
+
+    const sliced = try new_publishers.sliceJson(alloc, snapshot.?, limit, offset);
     try sendJson(request, sliced);
 }
 

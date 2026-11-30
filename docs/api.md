@@ -309,6 +309,31 @@ Collection-agnostic on the publication side (same `(did, rkey)` match as
 [{"did": "did:plc:…", "subscribedAt": "2026-05-01T12:00:00"}]
 ```
 
+### new-publishers
+
+```
+GET /new-publishers?view=<readers|posts>&since=<14d|30d|90d>
+```
+
+authors whose first indexed record was created inside the window (default `30d`).
+"First record" is the timestamp in the record key (a TID), so it cannot be
+backdated; authors with non-TID keys are dated by their earliest `created_at`.
+`view=readers` (default) keeps only authors somebody else has recommended or
+subscribed to and ranks them by
+`100·log10(1+recommenders) + 60·log10(1+subscribers) + 20·log10(1+posts)`;
+`view=posts` ranks every newcomer by post count. Excluded authors and authors with
+no visible document are left out. Local-replica only, cached per (view, window),
+capped at 100 rows; `limit`/`offset` page through them.
+
+**response:**
+```json
+[{"did": "did:plc:…", "firstAt": "2026-11-02T18:04:11Z", "posts": 4,
+  "recommenders": 3, "subscribers": 12,
+  "samples": [{"uri": "at://…", "title": "…", "url": "https://…"}]}]
+```
+`recommenders` and `subscribers` count distinct other people; `samples` are the
+author's newest visible documents, at most two.
+
 ### wrapped
 
 ```

@@ -217,6 +217,7 @@ fn initServices(allocator: std.mem.Allocator, io: Io, role: Role) void {
         server.initRecommendedCache(io);
         server.initCuratorsCache(io);
         server.initSubscribedCache(io);
+        server.initNewPublishersCache(io);
         server.initDashboardCache(io);
         server.initTagsCache(io);
         server.initPopularCache(io);
@@ -277,6 +278,7 @@ test {
     _ = @import("server/health.zig");
     _ = @import("server/memo.zig");
     _ = @import("server/documents.zig");
+    _ = @import("server/new_publishers.zig");
     _ = @import("server.zig");
     _ = @import("policy.zig");
     _ = @import("visibility.zig");
