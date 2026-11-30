@@ -43,7 +43,7 @@ Browser harnesses under `/scripts/tests/` use the actual frontend:
 - `atlas-gl.html`: GPU rendering checks.
 
 ```sh
-node --test scripts/tests/atlas-interaction.cjs scripts/tests/atlas-spacing.cjs scripts/tests/atlas-finder.mjs scripts/tests/atlas-summaries.mjs scripts/tests/atlas-view.mjs
+node --test scripts/tests/atlas-interaction.cjs scripts/tests/atlas-spacing.cjs scripts/tests/atlas-finder.mjs scripts/tests/atlas-summaries.mjs scripts/tests/atlas-view.mjs scripts/tests/identity.mjs
 ```
 
 For visual changes, check narrow and desktop layouts, light/dark themes, reduced

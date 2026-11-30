@@ -468,6 +468,7 @@
     // a view/window switch mid-flight must not let the older response render
     var requestSeq = 0;
     var handleCache = new Map();
+    var noProfile = new Set();
     var profileCache = new Map();
     // did → topic label, from the atlas build (scripts/atlas_authors.py)
     var topicByDid = null;
@@ -616,10 +617,20 @@
             if (p.handle) handleCache.set(key, p.handle);
           }
         });
-        // an identity typeahead doesn't know still gets a settled avatar
-        dids.forEach(function(d) { if (!profileCache.has(d)) profileCache.set(d, {}); });
         applyHandles();
         applyAvatars();
+        var unknown = dids.filter(function(d) { return !profileCache.has(d); });
+        if (unknown.length === 0) return;
+        // no Bluesky profile: show the handle, unlinked, with an initial
+        window.LeafletIdentity.resolveHandles(unknown).then(function(handles) {
+          unknown.forEach(function(d) {
+            var handle = handles.get(d);
+            profileCache.set(d, handle ? { handle: handle } : {});
+            if (handle) { handleCache.set(d, handle); noProfile.add(d); }
+          });
+          applyHandles();
+          applyAvatars();
+        });
       });
     }
 
@@ -645,6 +656,11 @@
         if (!handle) return;
         var line = row.querySelector('.handle-line');
         if (!line) return;
+        if (noProfile.has(did)) {
+          line.innerHTML = '<span class="at">@</span>' + escapeHtml(handle);
+          row.dataset.handleApplied = '1';
+          return;
+        }
         var profileUrl = clients ? clients.profileUrlFor(did) : '#';
         line.innerHTML = '<a href="' + escapeHtml(profileUrl) +
           '" data-profile-did="' + escapeHtml(did) +

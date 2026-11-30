@@ -70,8 +70,30 @@
     return resolveProfiles([actor]).then(function (m) { return m.get(actor) || null; });
   }
 
+  // Typeahead only knows accounts with a Bluesky profile. Slingshot resolves
+  // any DID to its handle and checks the handle points back at the DID.
+  var MINIDOC = 'https://slingshot.microcosm.blue/xrpc/com.bad-example.identity.resolveMiniDoc';
+  var handleCache = new Map();
+
+  function resolveHandles(dids) {
+    var out = new Map();
+    var unique = Array.from(new Set((dids || []).filter(Boolean)));
+    return Promise.all(unique.map(function (did) {
+      if (handleCache.has(did)) { out.set(did, handleCache.get(did)); return null; }
+      return fetch(MINIDOC + '?identifier=' + encodeURIComponent(did))
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (d) {
+          if (!d || d.did !== did || !d.handle || d.handle === 'handle.invalid') return;
+          handleCache.set(did, d.handle);
+          out.set(did, d.handle);
+        })
+        .catch(function () {});
+    })).then(function () { return out; });
+  }
+
   window.LeafletIdentity = {
     resolveProfiles: resolveProfiles,
     resolveProfile: resolveProfile,
+    resolveHandles: resolveHandles,
   };
 })();
