@@ -40,6 +40,7 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 
 from atlas_evidence import open_snapshot, snapshot_path
 from atlas_labels import LABELER_SUMMARY_URL, excluded_dids, filter_labeled_rows
+import atlas_authors
 import atlas_view
 
 
@@ -843,6 +844,14 @@ def main():
     except Exception as exc:
         view_path.unlink(missing_ok=True)
         log(f"warning: atlas view not written ({type(exc).__name__}: {exc})")
+    # topic labels for /new; without it the page shows none
+    authors_path = out_path.with_name(atlas_authors.NAME)
+    try:
+        atlas_authors.write(out_path)
+        log(f"wrote {authors_path} ({authors_path.stat().st_size / 1024:.0f} KB)")
+    except Exception as exc:
+        authors_path.unlink(missing_ok=True)
+        log(f"warning: atlas authors not written ({type(exc).__name__}: {exc})")
 
     size_kb = out_path.stat().st_size / 1024
     elapsed = time.monotonic() - t_start
