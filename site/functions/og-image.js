@@ -696,6 +696,157 @@ function buildSubscribedImage(rows, params) {
   };
 }
 
+const NEW_WINDOW_LABELS = { "14d": "last 2 weeks", "30d": "last month", "90d": "last 90 days" };
+const NEW_MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+
+async function fetchNewPublishers(view, since) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 2000);
+  const params = new URLSearchParams({ limit: "6" });
+  if (view === "posts") params.set("view", "posts");
+  if (NEW_WINDOW_LABELS[since]) params.set("since", since);
+  try {
+    const res = await fetch(`${API_URL}/new-publishers?${params.toString()}`, {
+      signal: controller.signal,
+    });
+    clearTimeout(timeout);
+    const rows = await res.json();
+    return Array.isArray(rows) ? rows : null;
+  } catch {
+    clearTimeout(timeout);
+    return null;
+  }
+}
+
+// JetBrains Mono is the only font loaded and has no CJK or emoji glyphs. Drop
+// what it cannot draw; a title that is mostly such characters is not shown.
+function renderableTitle(title) {
+  if (!title) return "";
+  const kept = title.replace(/[^\u0020-\u024F\u0370-\u052F\u2010-\u2027\u2030-\u205E\u20A0-\u20BF]/gu, "").replace(/\s+/g, " ").trim();
+  return kept.length * 2 >= [...title].length ? kept : "";
+}
+
+// New-publishers card, same frame as buildSubscribedImage: @handle over their
+// newest post title, with the start date (readers view) or post count (posts view).
+function buildNewPublishersImage(rows, params) {
+  const { view, since, handleMap } = params || {};
+  const byPosts = view === "posts";
+  const top = (rows || []).slice(0, 6);
+  const windowLabel = NEW_WINDOW_LABELS[since] || NEW_WINDOW_LABELS["30d"];
+  const handles = handleMap || new Map();
+
+  const sinceLabel = (iso) => {
+    const d = new Date(iso);
+    return isNaN(d) ? "" : `since ${NEW_MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}`;
+  };
+
+  const headerBlock = {
+    type: "div",
+    props: {
+      style: { display: "flex", flexDirection: "column", gap: "10px" },
+      children: [
+        {
+          type: "div",
+          props: {
+            style: { display: "flex", alignItems: "center", gap: "10px", color: "#888", fontSize: "24px" },
+            children: [
+              "pub search",
+              { type: "span", props: { style: { color: "#444" }, children: "/" } },
+              { type: "span", props: { style: { color: "#555" }, children: "new" } },
+            ],
+          },
+        },
+        {
+          type: "div",
+          props: {
+            style: {
+              color: "#fff",
+              fontSize: "44px",
+              letterSpacing: "-0.5px",
+              lineHeight: "1",
+              display: "flex",
+              alignItems: "baseline",
+              gap: "14px",
+              flexWrap: "wrap",
+            },
+            children: [
+              "new publishers",
+              { type: "div", props: { style: { color: "#38bdf8", fontSize: "22px" }, children: `${windowLabel} · by ${byPosts ? "posts" : "readers"}` } },
+            ],
+          },
+        },
+      ],
+    },
+  };
+
+  const list = top.map((r, i) => {
+    const posts = r.posts || 0;
+    const primary = handles.get(r.did) ? "@" + handles.get(r.did) : shortDidImg(r.did);
+    const sample = renderableTitle(r.samples && r.samples[0] && r.samples[0].title);
+    const secondary = sample ? truncate(sample, 70) : `${posts} post${posts === 1 ? "" : "s"}`;
+    const trailing = byPosts ? `${posts.toLocaleString()} post${posts === 1 ? "" : "s"}` : sinceLabel(r.firstAt);
+    return {
+      type: "div",
+      props: {
+        style: {
+          display: "flex",
+          alignItems: "center",
+          gap: "20px",
+          padding: "10px 0",
+          borderBottom: "1px solid #1d1d1d",
+        },
+        children: [
+          {
+            type: "div",
+            props: {
+              style: { color: i < 3 ? "#2a9d5c" : "#555", fontSize: "22px", width: "56px", textAlign: "right" },
+              children: `#${i + 1}`,
+            },
+          },
+          {
+            type: "div",
+            props: {
+              style: { display: "flex", flexDirection: "column", flex: "1", minWidth: "0", gap: "4px" },
+              children: [
+                { type: "div", props: { style: { color: "#fff", fontSize: "22px", overflow: "hidden" }, children: primary } },
+                { type: "div", props: { style: { color: "#555", fontSize: "15px" }, children: secondary } },
+              ],
+            },
+          },
+          {
+            type: "div",
+            props: {
+              style: { color: i < 3 ? "#2a9d5c" : "#888", fontSize: "20px", fontVariantNumeric: "tabular-nums" },
+              children: trailing,
+            },
+          },
+        ],
+      },
+    };
+  });
+
+  return {
+    type: "div",
+    props: {
+      style: {
+        display: "flex",
+        flexDirection: "column",
+        width: "1200px",
+        height: "630px",
+        background: "#050505",
+        padding: "40px 56px 32px 56px",
+        fontFamily: '"JetBrains Mono", monospace',
+        gap: "16px",
+      },
+      children: [
+        headerBlock,
+        { type: "div", props: { style: { display: "flex", flexDirection: "column" }, children: list } },
+        { type: "div", props: { style: { color: "#444", fontSize: "16px" }, children: "pub-search.waow.tech/new" } },
+      ],
+    },
+  };
+}
+
 async function fetchStats() {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 2000);
@@ -1380,6 +1531,21 @@ export async function onRequest(context) {
       handleMap = await resolveHandles(dids);
     }
     const html = buildSubscribedImage(rows, { view, since, handleMap });
+    return new ImageResponse(html, {
+      width: 1200,
+      height: 630,
+      fonts: [{ name: "JetBrains Mono", data: await loadGoogleFont("JetBrains Mono"), style: "normal" }],
+      headers: { "Cache-Control": "public, max-age=1800" },
+    });
+  }
+
+  if (page === "new") {
+    const since = url.searchParams.get("since");
+    const view = url.searchParams.get("view");
+    const rows = await fetchNewPublishers(view, since);
+    const dids = (rows || []).slice(0, 6).map((r) => r.did).filter(Boolean);
+    const handleMap = await resolveHandles(dids);
+    const html = buildNewPublishersImage(rows, { view, since, handleMap });
     return new ImageResponse(html, {
       width: 1200,
       height: 630,

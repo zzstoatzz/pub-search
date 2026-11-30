@@ -225,6 +225,32 @@ async function handleSubscribed(context, url) {
   return rewriteMeta(response, { title, description, ogUrl: url.toString(), ogImageUrl: ogImageUrl.toString() });
 }
 
+// ---------- /new (new publishers) ----------
+
+const NEW_WINDOW_LABELS = { '14d': 'last 2 weeks', '30d': 'last month', '90d': 'last 90 days' };
+
+async function handleNew(context, url) {
+  const since = url.searchParams.get('since');
+  const view = url.searchParams.get('view');
+  const windowed = NEW_WINDOW_LABELS[since] && since !== '30d';
+  const byPosts = view === 'posts';
+
+  // bare /new → the static tags already describe the default view
+  if (!windowed && !byPosts) return context.next();
+
+  const win = NEW_WINDOW_LABELS[since] || NEW_WINDOW_LABELS['30d'];
+  const title = `new publishers by ${byPosts ? 'posts' : 'readers'}, ${win} · pub search`;
+  const description = `people who started publishing on atproto in the ${win}, ranked by ${byPosts ? 'post count' : 'recommenders and subscribers'}`;
+
+  const ogImageUrl = new URL('/og-image', url.origin);
+  ogImageUrl.searchParams.set('page', 'new');
+  if (byPosts) ogImageUrl.searchParams.set('view', 'posts');
+  if (windowed) ogImageUrl.searchParams.set('since', since);
+
+  const response = await context.next();
+  return rewriteMeta(response, { title, description, ogUrl: url.toString(), ogImageUrl: ogImageUrl.toString() });
+}
+
 // ---------- /wrapped (one identity's standing) ----------
 
 async function resolveHandleForMeta(did) {
@@ -333,6 +359,9 @@ export async function onRequest(context) {
   }
   if (path === '/subscribed' || path === '/subscribed.html' || path === '/subscribed/') {
     return handleSubscribed(context, url);
+  }
+  if (path === '/new' || path === '/new.html' || path === '/new/') {
+    return handleNew(context, url);
   }
   if (path === '/wrapped' || path === '/wrapped.html' || path === '/wrapped/') {
     return handleWrapped(context, url);
