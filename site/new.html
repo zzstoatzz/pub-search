@@ -621,8 +621,12 @@
         applyAvatars();
         var unknown = dids.filter(function(d) { return !profileCache.has(d); });
         if (unknown.length === 0) return;
+        // a service worker can pair this page with the previous identity.js
+        // for one load after a deploy
+        var lookup = window.LeafletIdentity.resolveHandles ||
+          function() { return Promise.resolve(new Map()); };
         // no Bluesky profile: show the handle, unlinked, with an initial
-        window.LeafletIdentity.resolveHandles(unknown).then(function(handles) {
+        lookup(unknown).then(function(handles) {
           unknown.forEach(function(d) {
             var handle = handles.get(d);
             profileCache.set(d, handle ? { handle: handle } : {});
