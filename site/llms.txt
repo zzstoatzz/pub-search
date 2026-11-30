@@ -46,7 +46,7 @@
   search found instead of re-fetching records from each author's PDS.
 - endpoints: `/search`, `/document`, `/similar`, `/tags`, `/popular`,
   `/stats`, `/activity`, `/api/dashboard`, `/subscribed`, `/subscribers`,
-  `/wrapped`, `/api/labeler`, `/health`. full parameters + response shapes
+  `/new-publishers`, `/wrapped`, `/api/labeler`, `/health`. full parameters + response shapes
   in api.md.
 - publications that set `preferences.showInDiscover=false` are indexed but
   excluded from every discovery surface (search, /similar, /document). their
