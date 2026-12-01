@@ -294,6 +294,20 @@ const DocsByPlatform = zql.Query(
     \\ORDER BY d.created_at DESC, d.uri LIMIT :limit
 );
 
+/// Hidden publications must be excluded before LIMIT: an author's newest
+/// documents can all be hidden, leaving the post-query policy checks no
+/// visible rows to keep. Those checks still enforce the policy.
+const AUTHOR_BROWSE_VISIBILITY =
+    \\AND (:include_undiscoverable = '1' OR (
+    \\  COALESCE(p.show_in_discover, 1) != 0
+    \\  AND COALESCE(d.base_path, '') NOT IN (
+    \\    SELECT h.base_path FROM publications h
+    \\    WHERE h.did = :author AND COALESCE(h.show_in_discover, 1) = 0
+    \\      AND COALESCE(h.base_path, '') != ''
+    \\  )
+    \\))
+;
+
 const DocsByAuthor = zql.Query(
     \\SELECT d.uri, d.did, d.title, '' as snippet,
     \\  d.created_at, d.rkey, d.base_path, d.has_publication,
@@ -303,6 +317,9 @@ const DocsByAuthor = zql.Query(
     \\FROM documents d
     \\LEFT JOIN publications p ON d.publication_uri = p.uri
     \\WHERE d.did = :author AND (d.is_bridgyfed IS NULL OR d.is_bridgyfed = 0) AND (d.url_dead IS NULL OR d.url_dead = 0)
+    \\
+++ AUTHOR_BROWSE_VISIBILITY ++
+    \\
     \\ORDER BY d.created_at DESC, d.uri LIMIT :limit
 );
 
@@ -315,6 +332,9 @@ const DocsByAuthorAndPlatform = zql.Query(
     \\FROM documents d
     \\LEFT JOIN publications p ON d.publication_uri = p.uri
     \\WHERE d.did = :author AND d.platform = :platform AND (d.is_bridgyfed IS NULL OR d.is_bridgyfed = 0) AND (d.url_dead IS NULL OR d.url_dead = 0)
+    \\
+++ AUTHOR_BROWSE_VISIBILITY ++
+    \\
     \\ORDER BY d.created_at DESC, d.uri LIMIT :limit
 );
 
@@ -755,8 +775,9 @@ fn searchKeyword(alloc: Allocator, query: []const u8, tag_filter: ?[]const u8, p
 
     // author-only browse: no FTS query needed, just fetch by DID
     if (author_filter != null and !has_query and !has_tag) {
+        const include_undiscoverable: []const u8 = if (options.include_undiscoverable) "1" else "0";
         if (has_platform) {
-            var res = c.query(DocsByAuthorAndPlatform.positional, &.{ author_filter.?, platform_filter.?, candidate_limit_str }) catch {
+            var res = c.query(DocsByAuthorAndPlatform.positional, &.{ author_filter.?, platform_filter.?, include_undiscoverable, author_filter.?, candidate_limit_str }) catch {
                 try jw.endArray();
                 return try output.toOwnedSlice();
             };
@@ -772,7 +793,7 @@ fn searchKeyword(alloc: Allocator, query: []const u8, tag_filter: ?[]const u8, p
                 if (result_count >= options.max_results) break;
             }
         } else {
-            var res = c.query(DocsByAuthor.positional, &.{ author_filter.?, candidate_limit_str }) catch {
+            var res = c.query(DocsByAuthor.positional, &.{ author_filter.?, include_undiscoverable, author_filter.?, candidate_limit_str }) catch {
                 try jw.endArray();
                 return try output.toOwnedSlice();
             };
@@ -3181,4 +3202,80 @@ test "undiscoverable documents are matched by publication identity, not document
     try std.testing.expect(isUndiscoverableDoc("did:plc:x", "notes.example"));
     try std.testing.expect(!isUndiscoverableDoc("did:plc:x", "public.example"));
     try std.testing.expect(isUndiscoverablePublication("at://did:plc:x/site.standard.publication/notes"));
+}
+
+test "author browse: hidden publications do not consume the candidate window" {
+    // Regression (2026-11-30): an author's newest 170 documents belonged to a
+    // hidden publication, so LIMIT 83 returned only rows the policy then
+    // dropped, and every page of the author's 29 visible posts was empty.
+    const zqlite = @import("zqlite");
+    const conn = try zqlite.open(":memory:", zqlite.OpenFlags.Create | zqlite.OpenFlags.ReadWrite);
+    defer conn.close();
+
+    try conn.exec(
+        \\CREATE TABLE documents (
+        \\  uri TEXT PRIMARY KEY, did TEXT, rkey TEXT, title TEXT,
+        \\  created_at TEXT, publication_uri TEXT, platform TEXT,
+        \\  path TEXT, base_path TEXT, has_publication INTEGER,
+        \\  cover_image TEXT, is_bridgyfed INTEGER, url_dead INTEGER
+        \\)
+    , .{});
+    try conn.exec("CREATE TABLE publications (uri TEXT PRIMARY KEY, did TEXT, name TEXT, base_path TEXT, show_in_discover INTEGER)", .{});
+    try conn.exec(
+        \\INSERT INTO publications VALUES
+        \\  ('at://pub/notes', 'did:plc:a', 'notes', 'notes.example', 0),
+        \\  ('at://pub/nopath', 'did:plc:a', 'no path', NULL, 0),
+        \\  ('at://pub/blog', 'did:plc:a', 'blog', 'blog.example', 1),
+        \\  ('at://pub/other', 'did:plc:b', 'other', 'blog.example', 0)
+    , .{});
+    // 300 newer hidden documents: 100 match only by publication uri, 100 only
+    // by did + base_path, 100 by a hidden publication with no base_path
+    try conn.exec(
+        \\WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM seq WHERE i < 300)
+        \\INSERT INTO documents (uri, did, title, created_at, publication_uri, platform, base_path, has_publication)
+        \\SELECT 'at://hidden/' || i, 'did:plc:a', 'note ' || i, '2026-11-01',
+        \\  CASE i % 3 WHEN 0 THEN 'at://pub/notes' WHEN 1 THEN NULL ELSE 'at://pub/nopath' END,
+        \\  'other', CASE i % 3 WHEN 0 THEN 'moved.example' WHEN 1 THEN 'notes.example' ELSE NULL END, 1
+        \\FROM seq
+    , .{});
+    // 29 older visible documents, some with no publication. blog.example is
+    // also another author's hidden publication, which must not affect these.
+    try conn.exec(
+        \\WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM seq WHERE i < 29)
+        \\INSERT INTO documents (uri, did, title, created_at, publication_uri, platform, base_path, has_publication)
+        \\SELECT 'at://visible/' || i, 'did:plc:a', 'post ' || i, '2026-01-01',
+        \\  CASE WHEN i <= 20 THEN 'at://pub/blog' END,
+        \\  'other', CASE WHEN i <= 20 THEN 'blog.example' WHEN i <= 25 THEN '' END, i <= 20
+        \\FROM seq
+    , .{});
+
+    const page_size = 20;
+    inline for (.{ false, true }) |by_platform| {
+        const sql = if (by_platform) DocsByAuthorAndPlatform.positional else DocsByAuthor.positional;
+        inline for (.{ "0", "1" }) |include| {
+            inline for (.{ 0, page_size }) |offset| {
+                const candidates: i64 = @intCast(queryCandidateLimit(offset + page_size + 1));
+                var rows = if (by_platform)
+                    try conn.rows(sql, .{ "did:plc:a", "other", include, "did:plc:a", candidates })
+                else
+                    try conn.rows(sql, .{ "did:plc:a", include, "did:plc:a", candidates });
+                defer rows.deinit();
+
+                var visible: usize = 0;
+                var hidden: usize = 0;
+                while (rows.next()) |row| {
+                    const uri = row.text(comptime docCol("uri"));
+                    if (std.mem.startsWith(u8, uri, "at://visible/")) visible += 1 else hidden += 1;
+                }
+                if (rows.err) |err| return err;
+
+                if (comptime std.mem.eql(u8, include, "0")) {
+                    try std.testing.expectEqual(@as(usize, 29), visible);
+                    try std.testing.expectEqual(@as(usize, 0), hidden);
+                } else {
+                    try std.testing.expectEqual(@as(usize, @intCast(candidates)), hidden);
+                }
+            }
+        }
+    }
 }
