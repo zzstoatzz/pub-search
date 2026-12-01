@@ -368,7 +368,8 @@ class _FakeClient:
         self.requests: list[tuple[str, dict]] = []
 
     async def get(self, path, params=None):
-        self.requests.append((path, dict(params or {})))
+        params = dict(params or {})
+        self.requests.append((path, params))
         if path == "/document":
             uris = params["uri"].split(",")
             docs = [{"uri": u, "content": self.contents[u]} for u in uris if u in self.contents]
@@ -464,7 +465,8 @@ class TestSearchFiltersBind:
     def _client(self, results, contents):
         class _Client(_FakeClient):
             async def get(self, path, params=None):
-                self.requests.append((path, dict(params or {})))
+                params = dict(params or {})
+                self.requests.append((path, params))
                 if path == "/search":
                     return _FakeResponse(200, {"results": results})
                 if path == "/document":

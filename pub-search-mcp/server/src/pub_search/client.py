@@ -1,8 +1,8 @@
 """HTTP client for pub-search API."""
 
 import os
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from typing import AsyncIterator
 
 import httpx
 
@@ -12,7 +12,7 @@ API_URL = os.getenv("LEAFLET_SEARCH_API_URL", "https://pub-search.waow.tech/api"
 
 
 @asynccontextmanager
-async def get_http_client() -> AsyncIterator[httpx.AsyncClient]:
+async def get_http_client() -> AsyncGenerator[httpx.AsyncClient]:
     """Get an async HTTP client for API requests."""
     async with httpx.AsyncClient(
         base_url=API_URL,
