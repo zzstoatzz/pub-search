@@ -19,6 +19,7 @@ const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const logfire = @import("logfire");
+const dashboard = @import("server/dashboard.zig");
 const zqlite = @import("zqlite");
 const db = @import("db.zig");
 const LocalDb = @import("db/LocalDb.zig");
@@ -165,6 +166,18 @@ pub fn run(allocator: Allocator, io: Io) !void {
     // self-describing artifact: the overlay compaction watermark travels in
     // the snapshot too, not only the manifest (turso indexed_at domain)
     try conn.exec("INSERT OR REPLACE INTO sync_meta (key, value) VALUES ('source_watermark', ?)", .{watermark});
+
+    // dashboard aggregates travel in the snapshot so the 1GB app machine
+    // never full-scans `documents` for them (see dashboard.zig). best-effort:
+    // without them the server computes on adoption, as before.
+    {
+        logfire.info("builder: phase=aggregates", .{});
+        var agg_arena = std.heap.ArenaAllocator.init(allocator);
+        defer agg_arena.deinit();
+        dashboard.storeSnapshotAggregates(agg_arena.allocator(), &local) catch |err| {
+            logfire.warn("builder: dashboard aggregates failed ({s}); server will compute them", .{@errorName(err)});
+        };
+    }
 
     // gate 1: row count vs turso, both sides pinned to the watermark + the
     // same policy filters. The set is immutable below the watermark, so any

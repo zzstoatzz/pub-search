@@ -103,7 +103,8 @@ fn refreshTimelineSlot(slot: TimelineSlot, alloc: Allocator) anyerror![]const u8
     const m = &timeline_memos[@backingInt(slot)];
     if (m.fresh(key, now)) return try alloc.dupe(u8, m.body);
 
-    const body = try fetchTimeline(alloc, slot.range(), slot.field());
+    const body = (try precomputed(alloc, local, timelineKey(slot))) orelse
+        try fetchTimeline(alloc, slot.range(), slot.field());
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     errdefer arena.deinit();
     const kept = try arena.allocator().dupe(u8, body);
@@ -517,10 +518,85 @@ fn memoLocalPart(alloc: Allocator, local: *db.LocalDb) !LocalPart {
     if (local_part_memo.fresh(key, now)) return local_part_value;
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     errdefer arena.deinit();
-    const value = try computeLocalPart(arena.allocator(), local);
+    const value = (try loadLocalPart(arena.allocator(), local)) orelse
+        try computeLocalPart(arena.allocator(), local);
     local_part_memo.adopt(key, now, arena);
     local_part_value = value;
     return value;
+}
+
+// ---------------------------------------------------------------------------
+// Precomputed aggregates. Even memoized, the first compute on a newly adopted
+// snapshot is ~15 full scans of `documents` (~880MB) on a 1GB machine, and it
+// lands right after the swap, when the new file's pages are coldest (08:00Z
+// adoption, 2026-12-04: ~60MB/min of reads for minutes, searches 1-8s). The
+// builder already has the whole snapshot in hand, so it computes the same
+// values once and ships them in `snapshot_aggregates`; the server reads one
+// small row per value. Snapshots built before this table existed fall back
+// to computing on the server.
+pub const AGGREGATES_DDL = "CREATE TABLE IF NOT EXISTS snapshot_aggregates (key TEXT PRIMARY KEY, body TEXT NOT NULL)";
+
+const AGG_COUNTS = "dash:counts";
+const AGG_PLATFORMS = "dash:platforms";
+const AGG_TAGS = "dash:tags";
+const AGG_TIMELINE = "dash:timeline";
+const AGG_TOP_PUBS = "dash:top_pubs";
+
+fn timelineKey(slot: TimelineSlot) []const u8 {
+    return switch (slot) {
+        inline else => |s| "timeline:" ++ @tagName(s),
+    };
+}
+
+/// Builder side: compute every snapshot-derived dashboard value from `local`
+/// and store it in the snapshot itself.
+pub fn storeSnapshotAggregates(alloc: Allocator, local: *db.LocalDb) !void {
+    try local.exec(AGGREGATES_DDL, .{});
+    const part = try computeLocalPart(alloc, local);
+    const counts = try std.fmt.allocPrint(alloc, "[{d},{d},{d},{d}]", .{ part.documents, part.publications, part.embeddings, part.bridgyfed });
+    try putAggregate(local, AGG_COUNTS, counts);
+    try putAggregate(local, AGG_PLATFORMS, part.platforms_json);
+    try putAggregate(local, AGG_TAGS, part.tags_json);
+    try putAggregate(local, AGG_TIMELINE, part.timeline_json);
+    try putAggregate(local, AGG_TOP_PUBS, part.top_pubs_json);
+    for (std.enums.values(TimelineSlot)) |slot| {
+        const body = try fetchTimelineFrom(alloc, local, slot.range(), slot.field());
+        try putAggregate(local, timelineKey(slot), body);
+    }
+}
+
+fn putAggregate(local: *db.LocalDb, key: []const u8, body: []const u8) !void {
+    try local.exec("INSERT OR REPLACE INTO snapshot_aggregates (key, body) VALUES (?, ?)", .{ key, body });
+}
+
+/// Server side: the builder's value for `key`, or null when this snapshot
+/// predates `snapshot_aggregates` (or lacks the key).
+fn precomputed(alloc: Allocator, local: *db.LocalDb, key: []const u8) !?[]const u8 {
+    {
+        // check first so an older snapshot doesn't log a failed query
+        var t = local.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'snapshot_aggregates'", .{}) catch return null;
+        defer t.deinit();
+        if (t.next() == null) return null;
+    }
+    var rows = local.query("SELECT body FROM snapshot_aggregates WHERE key = ?", .{key}) catch return null;
+    defer rows.deinit();
+    const row = rows.next() orelse return null;
+    return try alloc.dupe(u8, row.text(0));
+}
+
+fn loadLocalPart(alloc: Allocator, local: *db.LocalDb) !?LocalPart {
+    const counts_raw = (try precomputed(alloc, local, AGG_COUNTS)) orelse return null;
+    const counts = std.json.parseFromSliceLeaky([4]i64, alloc, counts_raw, .{}) catch return null;
+    return .{
+        .documents = counts[0],
+        .publications = counts[1],
+        .embeddings = counts[2],
+        .bridgyfed = counts[3],
+        .platforms_json = (try precomputed(alloc, local, AGG_PLATFORMS)) orelse return null,
+        .tags_json = (try precomputed(alloc, local, AGG_TAGS)) orelse return null,
+        .timeline_json = (try precomputed(alloc, local, AGG_TIMELINE)) orelse return null,
+        .top_pubs_json = (try precomputed(alloc, local, AGG_TOP_PUBS)) orelse return null,
+    };
 }
 
 fn computeLocalPart(alloc: Allocator, local: *db.LocalDb) !LocalPart {
@@ -738,6 +814,10 @@ fn formatTrafficJson(alloc: Allocator) ![]const u8 {
 /// Fetch the documents-indexed timeline at the requested range.
 /// Returns a JSON object: `{"bucket":"daily|weekly|monthly","range":"30d","points":[...]}`.
 pub fn fetchTimeline(alloc: Allocator, range: TimelineRange, field: TimelineField) ![]const u8 {
+    return fetchTimelineFrom(alloc, db.getLocalDb(), range, field);
+}
+
+fn fetchTimelineFrom(alloc: Allocator, local: ?*db.LocalDb, range: TimelineRange, field: TimelineField) ![]const u8 {
     var output: std.Io.Writer.Allocating = .init(alloc);
     errdefer output.deinit();
     var jw: json.Stringify = .{ .writer = &output.writer };
@@ -755,7 +835,7 @@ pub fn fetchTimeline(alloc: Allocator, range: TimelineRange, field: TimelineFiel
     // field) tags so each branch runs a comptime-known query string
     switch (range) {
         inline else => |r| switch (field) {
-            inline else => |f| try writeTimelinePoints(&jw, comptime r.sql(f.column())),
+            inline else => |f| try writeTimelinePoints(&jw, local, comptime r.sql(f.column())),
         },
     }
 
@@ -799,9 +879,9 @@ pub fn fetchLatency(alloc: Allocator, range: timing.LatencyRange) ![]const u8 {
     return try output.toOwnedSlice();
 }
 
-fn writeTimelinePoints(jw: *json.Stringify, comptime sql_query: []const u8) !void {
+fn writeTimelinePoints(jw: *json.Stringify, local_opt: ?*db.LocalDb, comptime sql_query: []const u8) !void {
     // try local SQLite first
-    if (db.getLocalDb()) |local| {
+    if (local_opt) |local| {
         if (local.query(sql_query, .{})) |rows_const| {
             var rows = rows_const;
             defer rows.deinit();
@@ -943,4 +1023,43 @@ test "snapshot memo is fresh only for the same snapshot and within max age" {
     try std.testing.expect(!m.fresh(k1, 10 + SNAPSHOT_MEMO_MAX_AGE_US)); // aged out
     try std.testing.expect(!m.fresh(k2, 11)); // new snapshot adopted
     try std.testing.expectEqualStrings("body", m.body);
+}
+
+test "builder-precomputed aggregates round-trip; older snapshots fall back" {
+    var path_buf: [64]u8 = undefined;
+    const zpath = std.mem.printSentinel(&path_buf, "/tmp/leaflet-dash-agg-{d}.db", .{std.c.getpid()}, 0) catch unreachable;
+    inline for (.{ "", "-wal", "-shm" }) |sfx| {
+        var b: [80]u8 = undefined;
+        _ = std.c.unlink((std.mem.printSentinel(&b, "{s}{s}", .{ zpath, sfx }, 0) catch unreachable).ptr);
+    }
+    defer inline for (.{ "", "-wal", "-shm" }) |sfx| {
+        var b: [80]u8 = undefined;
+        _ = std.c.unlink((std.mem.printSentinel(&b, "{s}{s}", .{ zpath, sfx }, 0) catch unreachable).ptr);
+    };
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    var local = db.LocalDb.init(std.testing.allocator, std.testing.io);
+    defer local.deinit();
+    try local.openAt(zpath);
+
+    // snapshot without the table: no precomputed values, no error
+    try std.testing.expect((try loadLocalPart(a, &local)) == null);
+    try std.testing.expect((try precomputed(a, &local, timelineKey(.d7_indexed))) == null);
+
+    try storeSnapshotAggregates(a, &local);
+
+    const part = (try loadLocalPart(a, &local)).?;
+    const computed = try computeLocalPart(a, &local);
+    try std.testing.expectEqual(computed.documents, part.documents);
+    try std.testing.expectEqual(computed.publications, part.publications);
+    try std.testing.expectEqualStrings(computed.platforms_json, part.platforms_json);
+    try std.testing.expectEqualStrings(computed.timeline_json, part.timeline_json);
+    for (std.enums.values(TimelineSlot)) |slot| {
+        const stored = (try precomputed(a, &local, timelineKey(slot))).?;
+        const live = try fetchTimelineFrom(a, &local, slot.range(), slot.field());
+        try std.testing.expectEqualStrings(live, stored);
+    }
 }
