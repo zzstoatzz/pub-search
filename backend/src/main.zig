@@ -287,6 +287,7 @@ test {
     _ = @import("db/OverlayDb.zig");
     _ = @import("server/pubkey.zig");
     _ = @import("server/cache.zig");
+    _ = @import("server/dashboard.zig");
     _ = @import("labeler.zig");
     _ = @import("labeler/label.zig");
     _ = @import("labeler/store.zig");

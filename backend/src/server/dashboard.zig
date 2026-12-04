@@ -16,7 +16,7 @@ const ApiSlot = enum { main };
 
 fn refreshApi(slot: ApiSlot, alloc: Allocator) anyerror![]const u8 {
     _ = slot;
-    const data = try fetch(alloc);
+    const data = try fetchWith(alloc, true);
     // emit a point-in-time ops snapshot so Logfire can TREND + ALERT on the
     // pipeline signals span data can't otherwise see (embedding backlog,
     // ingestion freshness). rides the cache's 60s background tick, so it's a
@@ -94,9 +94,88 @@ pub const TimelineSlot = enum {
     }
 };
 
+var timeline_memos: [@typeInfo(TimelineSlot).@"enum".field_names.len]Memo = @splat(Memo{});
+
 fn refreshTimelineSlot(slot: TimelineSlot, alloc: Allocator) anyerror![]const u8 {
-    return try fetchTimeline(alloc, slot.range(), slot.field());
+    const local = db.getLocalDb() orelse return try fetchTimeline(alloc, slot.range(), slot.field());
+    const key = snapshotKey(local) orelse return try fetchTimeline(alloc, slot.range(), slot.field());
+    const now = nowUs(local);
+    const m = &timeline_memos[@backingInt(slot)];
+    if (m.fresh(key, now)) return try alloc.dupe(u8, m.body);
+
+    const body = try fetchTimeline(alloc, slot.range(), slot.field());
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    errdefer arena.deinit();
+    const kept = try arena.allocator().dupe(u8, body);
+    m.adopt(key, now, arena);
+    m.body = kept;
+    return body;
 }
+
+// ---------------------------------------------------------------------------
+// Snapshot memo. The serving replica is immutable between adoptions, so every
+// aggregate the dashboard reads from it is too. Recomputing them on the 60s
+// cache tick was ~15 full scans of `documents` a minute (the timeline alone
+// is 10 slots). Once that table outgrew the 1GB app machine's page cache
+// (~2026-12-01, 215k docs / ~880MB), the two refresh threads stopped keeping
+// up, read the volume nonstop (~16MB/s, io pressure ~90%), and evicted the
+// pages keyword search needs (keyword p50 35ms -> 13s+). Memoize the
+// snapshot-derived results per adopted snapshot (keyed by
+// sync_meta.last_sync), recomputing at most every SNAPSHOT_MEMO_MAX_AGE_US so
+// DATE('now') windows still roll over. Live fields (searches, latency,
+// traffic, last indexed) stay on the 60s tick.
+const SNAPSHOT_MEMO_MAX_AGE_US: i64 = 6 * 3600 * 1_000_000;
+
+const SnapshotKey = struct {
+    buf: [64]u8 = undefined,
+    len: usize = 0,
+
+    fn slice(self: *const SnapshotKey) []const u8 {
+        return self.buf[0..self.len];
+    }
+};
+
+fn snapshotKey(local: *db.LocalDb) ?SnapshotKey {
+    var rows = local.query("SELECT value FROM sync_meta WHERE key = 'last_sync'", .{}) catch return null;
+    defer rows.deinit();
+    const row = rows.next() orelse return null;
+    const v = row.text(0);
+    if (v.len == 0 or v.len > 64) return null;
+    var k: SnapshotKey = .{};
+    @memcpy(k.buf[0..v.len], v);
+    k.len = v.len;
+    return k;
+}
+
+fn nowUs(local: *db.LocalDb) i64 {
+    return std.Io.Timestamp.now(local.io, .real).toMicroseconds();
+}
+
+/// One memoized value. Each memo is touched only by its cache's single
+/// refresh thread (refreshApi / refreshTimelineSlot), so there is no lock;
+/// the cold-path handlers call the unmemoized fetches.
+const Memo = struct {
+    key: SnapshotKey = .{},
+    at_us: i64 = 0,
+    arena: ?std.heap.ArenaAllocator = null,
+    body: []const u8 = "",
+
+    fn fresh(self: *const Memo, key: SnapshotKey, now_us: i64) bool {
+        return self.arena != null and
+            std.mem.eql(u8, self.key.slice(), key.slice()) and
+            now_us - self.at_us < SNAPSHOT_MEMO_MAX_AGE_US;
+    }
+
+    /// Replace the previous value with one already built in `arena`. Only
+    /// called after a successful compute, so a failed refresh never leaves a
+    /// half-built value marked fresh.
+    fn adopt(self: *Memo, key: SnapshotKey, now_us: i64, arena: std.heap.ArenaAllocator) void {
+        if (self.arena) |*a| a.deinit();
+        self.arena = arena;
+        self.key = key;
+        self.at_us = now_us;
+    }
+};
 
 pub const TimelineCache = cache.WindowedJsonCache(TimelineSlot, .{
     .name = "dashboard.timeline",
@@ -307,9 +386,14 @@ const TopPubsRow = struct { name: []const u8, base_path: []const u8, doc_count: 
 const TimelineRow = struct { date: []const u8, count: i64, bridgyfed: i64 };
 
 pub fn fetch(alloc: Allocator) !Data {
+    return fetchWith(alloc, false);
+}
+
+/// `memoize` is true only on the ApiCache refresh thread (see Memo).
+fn fetchWith(alloc: Allocator, memoize: bool) !Data {
     // try local SQLite first (fast)
     if (db.getLocalDb()) |local| {
-        if (fetchLocal(alloc, local)) |result| {
+        if (fetchLocal(alloc, local, memoize)) |result| {
             return result;
         } else |err| {
             logfire.warn("dashboard: fetchLocal failed: {s}, falling back to turso batch", .{@errorName(err)});
@@ -369,7 +453,7 @@ pub fn fetch(alloc: Allocator) !Data {
     };
 }
 
-fn fetchLocal(alloc: Allocator, local: *db.LocalDb) !Data {
+fn fetchLocal(alloc: Allocator, local: *db.LocalDb, memoize: bool) !Data {
     // pull cached stats from the in-memory buffer instead of querying turso.
     // total_searches / service_started_at don't live on the local replica
     // (only sync-tracked tables do), but the stats_buffer module already
@@ -390,6 +474,56 @@ fn fetchLocal(alloc: Allocator, local: *db.LocalDb) !Data {
     // while ingestion is healthy.
     const last_indexed_at = if (cached) |c| c.last_indexed_at else 0;
 
+    const part = if (memoize) try memoLocalPart(alloc, local) else try computeLocalPart(alloc, local);
+
+    return .{
+        .started_at = started_at,
+        .searches = searches,
+        .publications = part.publications,
+        .documents = part.documents,
+        .embeddings = part.embeddings,
+        .bridgyfed_documents = part.bridgyfed,
+        .last_indexed_at = last_indexed_at,
+        .relay_url = getRelayUrl(),
+        .tags_json = part.tags_json,
+        .timeline_json = part.timeline_json,
+        .top_pubs_json = part.top_pubs_json,
+        .platforms_json = part.platforms_json,
+        .timing_json = try formatTimingJson(alloc),
+        .traffic_json = try formatTrafficJson(alloc),
+    };
+}
+
+/// Everything fetchLocal reads from the (immutable) snapshot.
+const LocalPart = struct {
+    documents: i64,
+    publications: i64,
+    embeddings: i64,
+    bridgyfed: i64,
+    platforms_json: []const u8,
+    tags_json: []const u8,
+    timeline_json: []const u8,
+    top_pubs_json: []const u8,
+};
+
+var local_part_memo: Memo = .{};
+var local_part_value: LocalPart = undefined;
+
+/// The returned slices live in the memo's arena until the next recompute,
+/// which only this (single) refresh thread triggers.
+fn memoLocalPart(alloc: Allocator, local: *db.LocalDb) !LocalPart {
+    const key = snapshotKey(local) orelse return computeLocalPart(alloc, local);
+    const now = nowUs(local);
+    if (local_part_memo.fresh(key, now)) return local_part_value;
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    errdefer arena.deinit();
+    const value = try computeLocalPart(arena.allocator(), local);
+    local_part_memo.adopt(key, now, arena);
+    local_part_value = value;
+    return value;
+}
+
+fn computeLocalPart(alloc: Allocator, local: *db.LocalDb) !LocalPart {
     // get document/publication/embedding counts from local (fast)
     // Local counts query is a strict subset of STATS_SQL (no searches/errors/
     // started_at, which live in the stats table and are sourced from
@@ -434,20 +568,14 @@ fn fetchLocal(alloc: Allocator, local: *db.LocalDb) !Data {
     const top_pubs_json = try formatPubsJsonLocal(alloc, &pubs_rows);
 
     return .{
-        .started_at = started_at,
-        .searches = searches,
-        .publications = publications,
         .documents = documents,
+        .publications = publications,
         .embeddings = embeddings,
-        .bridgyfed_documents = bridgyfed_documents,
-        .last_indexed_at = last_indexed_at,
-        .relay_url = getRelayUrl(),
+        .bridgyfed = bridgyfed_documents,
+        .platforms_json = platforms_json,
         .tags_json = tags_json,
         .timeline_json = timeline_json,
         .top_pubs_json = top_pubs_json,
-        .platforms_json = platforms_json,
-        .timing_json = try formatTimingJson(alloc),
-        .traffic_json = try formatTrafficJson(alloc),
     };
 }
 
@@ -771,7 +899,7 @@ pub fn toJson(alloc: Allocator, data: Data) ![]const u8 {
 
 test "timeline sql buckets on the requested field column" {
     // every (range × field) pair must compile and reference the right column
-    inline for (.{ TimelineRange.d7, .d30, .d90, .y1, .all_time }) |range| {
+    inline for (.{ TimelineRange.d7, TimelineRange.d30, TimelineRange.d90, TimelineRange.y1, TimelineRange.all_time }) |range| {
         inline for (.{ TimelineField.indexed, TimelineField.created }) |field| {
             const q = comptime range.sql(field.column());
             try std.testing.expect(std.mem.indexOf(u8, q, field.column()) != null);
@@ -793,4 +921,26 @@ test "all-time created_at buckets yearly with a pre-2000 junk floor" {
     try std.testing.expect(std.mem.indexOf(u8, qi, "strftime('%Y-%m-01'") != null);
     try std.testing.expect(std.mem.indexOf(u8, qi, "2000-01-01") == null);
     try std.testing.expectEqualStrings("monthly", bucketLabelFor(.all_time, .indexed));
+}
+
+test "snapshot memo is fresh only for the same snapshot and within max age" {
+    var k1: SnapshotKey = .{};
+    @memcpy(k1.buf[0..4], "1000");
+    k1.len = 4;
+    var k2: SnapshotKey = .{};
+    @memcpy(k2.buf[0..4], "2000");
+    k2.len = 4;
+
+    var m: Memo = .{};
+    defer if (m.arena) |*a| a.deinit();
+    try std.testing.expect(!m.fresh(k1, 0)); // nothing computed yet
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    m.body = try arena.allocator().dupe(u8, "body");
+    m.adopt(k1, 10, arena);
+
+    try std.testing.expect(m.fresh(k1, 10 + SNAPSHOT_MEMO_MAX_AGE_US - 1));
+    try std.testing.expect(!m.fresh(k1, 10 + SNAPSHOT_MEMO_MAX_AGE_US)); // aged out
+    try std.testing.expect(!m.fresh(k2, 11)); // new snapshot adopted
+    try std.testing.expectEqualStrings("body", m.body);
 }
