@@ -126,6 +126,12 @@ fn deleteDbFiles(path: []const u8) void {
     }
 }
 
+const OVERLAY_FTS_DDL =
+    \\CREATE VIRTUAL TABLE IF NOT EXISTS overlay_fts USING fts5(
+    \\  uri UNINDEXED, title, content, tokenize='unicode61'
+    \\)
+;
+
 fn createSchema(self: *OverlayDb) !void {
     const c = self.conn orelse return error.NotOpen;
     try c.exec(
@@ -151,14 +157,45 @@ fn createSchema(self: *OverlayDb) !void {
     try c.exec("CREATE INDEX IF NOT EXISTS idx_overlay_indexed_at ON documents_overlay(indexed_at)", .{});
     // tokenizer MUST match the snapshot's documents_fts (LocalDb doctrine:
     // divergence serves wrong results with no error)
-    try c.exec(
-        \\CREATE VIRTUAL TABLE IF NOT EXISTS overlay_fts USING fts5(
-        \\  uri UNINDEXED, title, content, tokenize='unicode61'
-        \\)
-    , .{});
+    try c.exec(OVERLAY_FTS_DDL, .{});
     try c.exec("CREATE TABLE IF NOT EXISTS overlay_doc_tags (uri TEXT NOT NULL, tag TEXT NOT NULL, PRIMARY KEY (uri, tag))", .{});
     try c.exec("CREATE INDEX IF NOT EXISTS idx_overlay_tags_tag ON overlay_doc_tags(tag)", .{});
     try c.exec("CREATE TABLE IF NOT EXISTS overlay_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)", .{});
+    try rekeyFtsByRowid(c);
+}
+
+/// overlay_fts rows are keyed by documents_overlay.rowid so every write can
+/// address its fts row by rowid. `uri` is UNINDEXED in fts5, so the old
+/// `DELETE FROM overlay_fts WHERE uri = ?` was a full scan of the fts table,
+/// reading every overlay body, once per ingested record. On the 1GB app
+/// machine that scan stopped fitting in page cache around 2026-11-30: the
+/// serial ingest loop went from ~0.3s to 20-40s per record and read the
+/// volume at ~17MB/s nonstop, evicting the snapshot pages keyword search
+/// needs (keyword p50 35ms -> 13s+).
+///
+/// Overlays written before this change have unrelated fts rowids; rebuild the
+/// fts table from documents_overlay once (the overlay holds at most a day of
+/// docs, so this is small) and mark it done.
+const FTS_ROWID_KEYED_META = "fts_rowid_keyed";
+
+fn rekeyFtsByRowid(c: zqlite.Conn) !void {
+    {
+        const row = try c.row("SELECT value FROM overlay_meta WHERE key = '" ++ FTS_ROWID_KEYED_META ++ "'", .{});
+        if (row) |r| {
+            defer r.deinit();
+            return; // already keyed
+        }
+    }
+    try c.exec("BEGIN IMMEDIATE", .{});
+    errdefer c.exec("ROLLBACK", .{}) catch {};
+    try c.exec("DROP TABLE IF EXISTS overlay_fts", .{});
+    try c.exec(OVERLAY_FTS_DDL, .{});
+    try c.exec(
+        \\INSERT INTO overlay_fts (rowid, uri, title, content)
+        \\SELECT rowid, uri, title, content FROM documents_overlay WHERE deleted = 0
+    , .{});
+    try c.exec("INSERT OR REPLACE INTO overlay_meta (key, value) VALUES ('" ++ FTS_ROWID_KEYED_META ++ "', '1')", .{});
+    try c.exec("COMMIT", .{});
 }
 
 pub fn deinit(self: *OverlayDb) void {
@@ -197,19 +234,33 @@ fn upsertInner(self: *OverlayDb, row: DocRow) !void {
     try c.exec("BEGIN IMMEDIATE", .{});
     errdefer c.exec("ROLLBACK", .{}) catch {};
 
+    // ON CONFLICT DO UPDATE (not INSERT OR REPLACE) keeps the row's rowid
+    // stable, which is the key overlay_fts is addressed by.
     try c.exec(
-        \\INSERT OR REPLACE INTO documents_overlay
+        \\INSERT INTO documents_overlay
         \\  (uri, did, rkey, title, content, created_at, publication_uri, publication_name,
         \\   platform, path, base_path, has_publication, cover_image, is_bridgyfed, deleted, indexed_at)
         \\VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, strftime('%Y-%m-%dT%H:%M:%S', 'now'))
+        \\ON CONFLICT(uri) DO UPDATE SET
+        \\  did = excluded.did, rkey = excluded.rkey, title = excluded.title,
+        \\  content = excluded.content, created_at = excluded.created_at,
+        \\  publication_uri = excluded.publication_uri, publication_name = excluded.publication_name,
+        \\  platform = excluded.platform, path = excluded.path, base_path = excluded.base_path,
+        \\  has_publication = excluded.has_publication, cover_image = excluded.cover_image,
+        \\  is_bridgyfed = excluded.is_bridgyfed, deleted = 0, indexed_at = excluded.indexed_at
     , .{
         row.uri,         row.did,          row.rkey,            row.title,
         row.content,     row.created_at,   row.publication_uri, row.publication_name,
         row.platform,    row.path,         row.base_path,       row.has_publication,
         row.cover_image, row.is_bridgyfed,
     });
-    try c.exec("DELETE FROM overlay_fts WHERE uri = ?", .{row.uri});
-    try c.exec("INSERT INTO overlay_fts (uri, title, content) VALUES (?, ?, ?)", .{ row.uri, row.title, row.content });
+    const rid: i64 = blk: {
+        const r = (try c.row("SELECT rowid FROM documents_overlay WHERE uri = ?", .{row.uri})) orelse return error.OverlayRowMissing;
+        defer r.deinit();
+        break :blk r.int(0);
+    };
+    try c.exec("DELETE FROM overlay_fts WHERE rowid = ?", .{rid});
+    try c.exec("INSERT INTO overlay_fts (rowid, uri, title, content) VALUES (?, ?, ?, ?)", .{ rid, row.uri, row.title, row.content });
     try c.exec("DELETE FROM overlay_doc_tags WHERE uri = ?", .{row.uri});
     for (row.tags) |tag| {
         try c.exec("INSERT OR IGNORE INTO overlay_doc_tags (uri, tag) VALUES (?, ?)", .{ row.uri, tag });
@@ -233,7 +284,7 @@ pub fn tombstone(self: *OverlayDb, uri: []const u8) !void {
         \\  deleted = 1, title = '', content = '',
         \\  indexed_at = strftime('%Y-%m-%dT%H:%M:%S', 'now')
     , .{uri});
-    try c.exec("DELETE FROM overlay_fts WHERE uri = ?", .{uri});
+    try c.exec("DELETE FROM overlay_fts WHERE rowid = (SELECT rowid FROM documents_overlay WHERE uri = ?)", .{uri});
     try c.exec("DELETE FROM overlay_doc_tags WHERE uri = ?", .{uri});
     try c.exec("COMMIT", .{});
 }
@@ -249,7 +300,7 @@ pub fn compact(self: *OverlayDb, watermark: []const u8) !void {
 
     try c.exec("BEGIN IMMEDIATE", .{});
     errdefer c.exec("ROLLBACK", .{}) catch {};
-    try c.exec("DELETE FROM overlay_fts WHERE uri IN (SELECT uri FROM documents_overlay WHERE indexed_at <= ?)", .{watermark});
+    try c.exec("DELETE FROM overlay_fts WHERE rowid IN (SELECT rowid FROM documents_overlay WHERE indexed_at <= ?)", .{watermark});
     try c.exec("DELETE FROM overlay_doc_tags WHERE uri IN (SELECT uri FROM documents_overlay WHERE indexed_at <= ?)", .{watermark});
     try c.exec("DELETE FROM documents_overlay WHERE indexed_at <= ?", .{watermark});
     try c.exec("INSERT OR REPLACE INTO overlay_meta (key, value) VALUES ('compacted_watermark', ?)", .{watermark});
@@ -280,7 +331,7 @@ pub fn enforceCap(self: *OverlayDb) !i64 {
     , .{});
     try c.exec("DELETE FROM _prune", .{});
     try c.exec("INSERT INTO _prune SELECT uri FROM documents_overlay ORDER BY indexed_at ASC LIMIT ?", .{over});
-    try c.exec("DELETE FROM overlay_fts WHERE uri IN (SELECT uri FROM _prune)", .{});
+    try c.exec("DELETE FROM overlay_fts WHERE rowid IN (SELECT o.rowid FROM documents_overlay o JOIN _prune p ON p.uri = o.uri)", .{});
     try c.exec("DELETE FROM overlay_doc_tags WHERE uri IN (SELECT uri FROM _prune)", .{});
     try c.exec("DELETE FROM documents_overlay WHERE uri IN (SELECT uri FROM _prune)", .{});
     try c.exec("DELETE FROM _prune", .{});
@@ -572,4 +623,60 @@ test "overlay stats reports rows, tombstones, and watermark" {
     try testing.expectEqual(@as(i64, 2), s.rows);
     try testing.expectEqual(@as(i64, 1), s.tombstones);
     try testing.expectEqualStrings("2020-01-01T00:00:00", s.compacted_watermark[0..s.watermark_len]);
+}
+
+test "overlay fts rows are keyed by documents_overlay rowid across replays and tombstones" {
+    var threaded = Io.Threaded.init(testing.allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    const path = "/tmp/overlay-test-rowid-key.db";
+    rmTestDb(path);
+    defer rmTestDb(path);
+    var o = try testOverlay(io, path);
+    defer o.deinit();
+
+    try o.upsert(testDoc("at://a", "alpha doc", "first body"));
+    try o.upsert(testDoc("at://b", "beta doc", "second body"));
+    try o.upsert(testDoc("at://a", "alpha doc", "edited body")); // replay keeps rowid
+
+    // every fts row sits at its document's rowid; no strays
+    try testing.expectEqual(@as(i64, 2), try countRows(&o, "SELECT COUNT(*) FROM overlay_fts"));
+    try testing.expectEqual(@as(i64, 2), try countRows(&o, "SELECT COUNT(*) FROM overlay_fts f JOIN documents_overlay d ON d.rowid = f.rowid AND d.uri = f.uri"));
+    try testing.expectEqual(@as(i64, 1), try countRows(&o, "SELECT COUNT(*) FROM overlay_fts WHERE overlay_fts MATCH 'edited'"));
+    try testing.expectEqual(@as(i64, 0), try countRows(&o, "SELECT COUNT(*) FROM overlay_fts WHERE overlay_fts MATCH 'first'"));
+
+    try o.tombstone("at://b");
+    try testing.expectEqual(@as(i64, 0), try countRows(&o, "SELECT COUNT(*) FROM overlay_fts WHERE overlay_fts MATCH 'second'"));
+    // resurrecting a tombstoned uri reuses its row and fts slot
+    try o.upsert(testDoc("at://b", "beta doc", "third body"));
+    try testing.expectEqual(@as(i64, 2), try countRows(&o, "SELECT COUNT(*) FROM overlay_fts f JOIN documents_overlay d ON d.rowid = f.rowid AND d.uri = f.uri"));
+    try testing.expectEqual(@as(i64, 0), try countRows(&o, "SELECT COUNT(*) FROM documents_overlay WHERE deleted = 1"));
+}
+
+test "overlay opened from a pre-rowid-key file rebuilds its fts once" {
+    var threaded = Io.Threaded.init(testing.allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    const path = "/tmp/overlay-test-rekey.db";
+    rmTestDb(path);
+    defer rmTestDb(path);
+
+    // the old layout: fts rowids independent of documents_overlay rowids
+    {
+        const c = try zqlite.open(path, zqlite.OpenFlags.Create | zqlite.OpenFlags.ReadWrite);
+        defer c.close();
+        try c.exec("CREATE TABLE documents_overlay (uri TEXT PRIMARY KEY, did TEXT NOT NULL DEFAULT '', rkey TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '', content TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '', publication_uri TEXT NOT NULL DEFAULT '', publication_name TEXT NOT NULL DEFAULT '', platform TEXT NOT NULL DEFAULT '', path TEXT NOT NULL DEFAULT '', base_path TEXT NOT NULL DEFAULT '', has_publication INTEGER NOT NULL DEFAULT 0, cover_image TEXT NOT NULL DEFAULT '', is_bridgyfed INTEGER NOT NULL DEFAULT 0, deleted INTEGER NOT NULL DEFAULT 0, indexed_at TEXT NOT NULL)", .{});
+        try c.exec("CREATE VIRTUAL TABLE overlay_fts USING fts5(uri UNINDEXED, title, content, tokenize='unicode61')", .{});
+        try c.exec("CREATE TABLE overlay_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)", .{});
+        try c.exec("INSERT INTO documents_overlay (uri, title, content, indexed_at) VALUES ('at://live', 'live doc', 'kept words', '2026-12-01T00:00:00')", .{});
+        try c.exec("INSERT INTO documents_overlay (uri, deleted, indexed_at) VALUES ('at://gone', 1, '2026-12-01T00:00:00')", .{});
+        try c.exec("INSERT INTO overlay_fts (rowid, uri, title, content) VALUES (900, 'at://live', 'live doc', 'kept words')", .{});
+    }
+
+    var o = try testOverlay(io, path);
+    defer o.deinit();
+    try testing.expectEqual(@as(i64, 1), try countRows(&o, "SELECT COUNT(*) FROM overlay_fts"));
+    try testing.expectEqual(@as(i64, 1), try countRows(&o, "SELECT COUNT(*) FROM overlay_fts f JOIN documents_overlay d ON d.rowid = f.rowid AND d.uri = f.uri"));
+    try testing.expectEqual(@as(i64, 1), try countRows(&o, "SELECT COUNT(*) FROM overlay_fts WHERE overlay_fts MATCH 'kept'"));
+    try testing.expectEqual(@as(i64, 1), try countRows(&o, "SELECT COUNT(*) FROM overlay_meta WHERE key = 'fts_rowid_keyed'"));
 }
