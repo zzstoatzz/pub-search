@@ -107,8 +107,11 @@ R2 bucket leaflet-search-index
   │  ENABLE_SNAPSHOT_PROMOTE=1, channel-pinned)
   ▼
 verify: size + sha256 vs manifest, schema_version match,
-  quick_check, EXACT doc count, zero banned/bridgy rows,
-  FTS answers, platforms present   ← rejects, never best-effort
+  EXACT doc count, zero banned/bridgy rows, FTS answers,
+  platforms present   ← rejects, never best-effort
+  (page integrity: the builder's quick_check, bound to these
+  bytes by the sha256; download 4MB/s + sha256 6MB/s, both
+  paced and dropped from page cache so search keeps the volume)
   ▼
 stage local.db.new + manifest sidecar → clean exit →
   restart (policy: always) → atomic rename at boot
