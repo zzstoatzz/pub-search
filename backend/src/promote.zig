@@ -349,6 +349,13 @@ fn checkOnce(allocator: Allocator, io: Io) !void {
         logfire.warn("promote: free space in {s} unreadable — downloading without the disk gate", .{volume_dir});
     }
 
+    // keep the candidate out of the page cache for the whole staging run
+    // (download, sha256, quick_check) — see CacheShedder
+    const part_z = try std.fmt.allocPrintSentinel(arena, "{s}", .{part_path}, 0);
+    var shedder: CacheShedder = .{ .io = io, .path_z = part_z };
+    shedder.start();
+    defer shedder.finish();
+
     try r2.downloadPaced(arena, io, cfg, m.snapshot_key, part_path, downloadBwlimit());
     errdefer unlinkZ(arena, part_path);
 
@@ -366,11 +373,11 @@ fn checkOnce(allocator: Allocator, io: Io) !void {
 
     // 6. verify contents: open read-only, run structural + semantic sentinels
     try verifySnapshot(arena, part_path, m);
+    shedder.finish(); // last pass while the file still has its .part name
 
     // 7. stage atomically: sidecar first, then the rename that makes it real
     try writeFile(io, staged_sidecar, manifest_bytes);
     {
-        const part_z = try std.fmt.allocPrintSentinel(arena, "{s}", .{part_path}, 0);
         const new_z = try std.fmt.allocPrintSentinel(arena, "{s}.new", .{live}, 0);
         if (std.c.rename(part_z.ptr, new_z.ptr) != 0) return error.StageRenameFailed;
     }
@@ -389,18 +396,23 @@ fn checkOnce(allocator: Allocator, io: Io) !void {
     //    Fallback: if the swap fails the staged .new is intact, so the old
     //    restart path still adopts it correctly.
     logfire.info("promote: staged build {s}; hot-swapping replica", .{m.build_id});
-    db.swapLocalDb(io) catch |err| {
+    const fresh = db.openStagedLocalDb(io) catch |err| {
         logfire.err("promote: hot swap failed ({s}); exiting to adopt via boot path", .{@errorName(err)});
         std.process.exit(0);
     };
+    // warm BEFORE the pointer swap: the displaced instance keeps serving off
+    // its own file handle meanwhile, so the first search on the new file
+    // already finds its index pages in RAM — a cold common-word FTS query
+    // reads thousands of scattered pages from the volume (measured 14s vs
+    // 0.2s warm, 2026-08-16)
+    warmHotSet(io, live);
+    db.publishLocalDb(fresh);
     logfire.info("promote: adopted build {s} in-process", .{m.build_id});
 
     // cache hygiene: the rollback copy (.prev) must not compete with the
-    // serving file for page cache, and the serving file must be warm BEFORE
-    // the first real search — a cold common-word FTS query reads thousands of
-    // scattered pages from the volume (measured 14s vs 0.2s warm, 2026-08-16)
+    // serving file for page cache. only after the swap — until then it was
+    // the serving file.
     dropPrevFromCache(arena, io, live);
-    warmFile(io, live);
 
     // adopt-then-compact (crash-safe order): everything at or below the new
     // snapshot's watermark is now baked into the serving file, so the overlay
@@ -416,9 +428,9 @@ fn checkOnce(allocator: Allocator, io: Io) !void {
 }
 
 /// Boot-time warm of the live replica, in a background thread so readiness
-/// isn't delayed. Same rationale as the post-adoption warmFile call.
+/// isn't delayed. Same rationale as the post-adoption warmHotSet call.
 pub fn startBootWarm(io: Io) void {
-    const thread = std.Thread.spawn(.{}, warmFile, .{ io, localDbPath() }) catch return;
+    const thread = std.Thread.spawn(.{}, warmHotSet, .{ io, localDbPath() }) catch return;
     thread.detach();
 }
 
@@ -433,21 +445,112 @@ fn dropPrevFromCache(arena: Allocator, io: Io, live: []const u8) void {
     _ = std.os.linux.fadvise(file.handle, 0, 0, std.os.linux.POSIX_FADV.DONTNEED);
 }
 
-/// Touch every page of the freshly adopted snapshot so the first real search
-/// hits RAM instead of paying per-page volume reads.
-fn warmFile(io: Io, path: []const u8) void {
+/// Write back and drop a file's pages from the page cache. Clean pages go
+/// immediately; dirty ones only after writeback, hence the fdatasync (linux
+/// allows it on a read-only fd, and it flushes another process's writes).
+fn dropFileCache(path_z: [*:0]const u8) void {
+    if (builtin.os.tag != .linux) return;
+    const fd = std.c.open(path_z, .{ .ACCMODE = .RDONLY }, @as(std.c.mode_t, 0));
+    if (fd < 0) return;
+    defer _ = std.c.close(fd);
+    _ = std.os.linux.fdatasync(fd);
+    _ = std.os.linux.fadvise(fd, 0, 0, std.os.linux.POSIX_FADV.DONTNEED);
+}
+
+/// Staging streams the whole candidate snapshot through the page cache three
+/// times: rclone's writes, the sha256 read, and PRAGMA quick_check. The
+/// candidate is bigger than the 1GB app machine's RAM, so each pass evicted
+/// every page the serving snapshot's searches need (08:00Z adoption,
+/// 2026-12-04: keyword search 20-140s while staging ran). The candidate needs
+/// no cache residency until it is adopted, so this drops its pages every
+/// second for the whole staging run; serving keeps its working set.
+const CacheShedder = struct {
+    io: Io,
+    path_z: [:0]const u8,
+    stop: std.atomic.Value(bool) = .init(false),
+    thread: ?std.Thread = null,
+
+    const TICK_MS = 1000;
+
+    fn start(self: *CacheShedder) void {
+        if (builtin.os.tag != .linux) return;
+        self.thread = std.Thread.spawn(.{}, loop, .{self}) catch null;
+    }
+
+    /// Idempotent: stops the thread (if running) and makes a final pass.
+    fn finish(self: *CacheShedder) void {
+        self.stop.store(true, .release);
+        if (self.thread) |t| {
+            t.join();
+            self.thread = null;
+            dropFileCache(self.path_z.ptr);
+        }
+    }
+
+    fn loop(self: *CacheShedder) void {
+        while (!self.stop.load(.acquire)) {
+            dropFileCache(self.path_z.ptr);
+            self.io.sleep(Io.Duration.fromMilliseconds(TICK_MS), .awake) catch return;
+        }
+    }
+};
+
+/// What a search touches on the snapshot: the FTS index b-trees (term
+/// index, segment data, per-doc sizes for bm25) and the small publications
+/// side. `documents` rows themselves are read only for the handful of hits
+/// a query returns. Order is cheapest-and-hottest first, so a budget cut
+/// lands on the tail of documents_fts_data.
+const HOT_SET = [_][]const u8{
+    "SELECT uri, base_path FROM publications",
+    "SELECT block FROM publications_fts_data",
+    "SELECT term FROM publications_fts_idx",
+    "SELECT c0, c1, c2, c3 FROM publications_fts_content",
+    "SELECT term FROM documents_fts_idx",
+    "SELECT sz FROM documents_fts_docsize",
+    "SELECT block FROM documents_fts_data",
+};
+
+/// Warm budget: the snapshot (~1.4GB) is bigger than the app machine's page
+/// cache (~500MB free), so reading the whole file — the old warm — just
+/// evicted its own first half and anything search had hot. Read only the
+/// hot set, capped so the warm never pushes out what it just loaded.
+fn warmBudgetBytes() u64 {
+    const mb = std.fmt.parseInt(u64, getenv("PROMOTE_WARM_MB") orelse "", 10) catch 320;
+    return mb << 20;
+}
+
+/// Pull the snapshot's search hot set into the page cache through SQLite, so
+/// exactly the b-tree pages search walks get loaded (fetching each column
+/// value forces its overflow pages too). Best-effort: a missing table (older
+/// snapshot) is skipped, not fatal.
+fn warmHotSet(io: Io, path: []const u8) void {
     const started_ns = Io.Timestamp.now(io, .awake).nanoseconds;
-    const file = Io.Dir.openFileAbsolute(io, path, .{}) catch return;
-    defer file.close(io);
-    var buf: [256 * 1024]u8 = undefined;
+    var path_buf: [256]u8 = undefined;
+    const path_z = std.mem.printSentinel(&path_buf, "{s}", .{path}, 0) catch return;
+    const conn = zqlite.open(path_z.ptr, zqlite.OpenFlags.ReadOnly) catch return;
+    defer conn.close();
+
+    const budget = warmBudgetBytes();
     var total: u64 = 0;
-    while (true) {
-        const n = file.readStreaming(io, &.{&buf}) catch break;
-        if (n == 0) break;
-        total += n;
+    inline for (HOT_SET) |sql| {
+        if (total < budget) warmQuery(conn, sql, &total, budget);
     }
     const elapsed_ms = @divFloor(Io.Timestamp.now(io, .awake).nanoseconds - started_ns, std.time.ns_per_ms);
-    logfire.info("promote: warmed {d}MB of snapshot pages in {d}ms", .{ total >> 20, elapsed_ms });
+    logfire.info("promote: warmed {d}MB of search index pages in {d}ms (budget {d}MB)", .{ total >> 20, elapsed_ms, budget >> 20 });
+}
+
+fn warmQuery(conn: zqlite.Conn, comptime sql: []const u8, total: *u64, budget: u64) void {
+    var rows = conn.rows(sql, .{}) catch return; // table absent in this snapshot
+    defer rows.deinit();
+    while (rows.next()) |row| {
+        inline for (0..comptime columnCount(sql)) |i| total.* += row.blob(i).len;
+        if (total.* >= budget) return;
+    }
+}
+
+fn columnCount(comptime sql: []const u8) usize {
+    const from = std.mem.indexOf(u8, sql, " FROM ").?;
+    return std.mem.count(u8, sql[0..from], ",") + 1;
 }
 
 /// Cap for the snapshot pull (rclone --bwlimit units). Default trades a
@@ -585,6 +688,28 @@ pub fn sha256File(io: Io, path: []const u8, out_hex: *[64]u8) !u64 {
     const hex = std.fmt.bytesToHex(digest, .lower);
     @memcpy(out_hex, &hex);
     return total;
+}
+
+test "hot set column counts" {
+    try std.testing.expectEqual(@as(usize, 2), columnCount(HOT_SET[0]));
+    try std.testing.expectEqual(@as(usize, 4), columnCount(HOT_SET[3]));
+    try std.testing.expectEqual(@as(usize, 1), columnCount(HOT_SET[6]));
+}
+
+test "warm hot set reads fts shadow tables and tolerates missing ones" {
+    const path = "/tmp/promote-warm-test.db";
+    _ = std.c.unlink(path);
+    defer _ = std.c.unlink(path);
+    {
+        const c = try zqlite.open(path, zqlite.OpenFlags.Create | zqlite.OpenFlags.ReadWrite);
+        defer c.close();
+        try c.exec("CREATE TABLE documents (uri TEXT, title TEXT, content TEXT)", .{});
+        try c.exec("CREATE VIRTUAL TABLE documents_fts USING fts5(uri UNINDEXED, title, content, content='documents', content_rowid='rowid')", .{});
+        try c.exec("INSERT INTO documents VALUES ('at://a', 'hello', 'world of gardens')", .{});
+        try c.exec("INSERT INTO documents_fts (rowid, uri, title, content) SELECT rowid, uri, title, content FROM documents", .{});
+        // no publications tables: the warm must skip them, not stop
+    }
+    warmHotSet(std.testing.io, path);
 }
 
 test "shrink floor: refuses <50% of serving count, tolerates growth and empty live" {

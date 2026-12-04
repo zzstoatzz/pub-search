@@ -74,10 +74,24 @@ fn initLocal(io: Io) !void {
 /// the pointer and retire the old instance once its readers drain. No restart,
 /// no serving gap.
 pub fn swapLocalDb(io: Io) !void {
+    publishLocalDb(try openStagedLocalDb(io));
+}
+
+/// First half of a hot swap: open a fresh LocalDb (its open runs the
+/// adoptPending rename, so the live path now names the new file) without
+/// serving from it yet. The displaced instance keeps serving off its own
+/// file handle until publishLocalDb, so the caller can warm the new file
+/// before the first request lands on it.
+pub fn openStagedLocalDb(io: Io) !*LocalDb {
     const fresh = try allocator.create(LocalDb);
     errdefer allocator.destroy(fresh);
     fresh.* = LocalDb.init(allocator, io);
     try fresh.open();
+    return fresh;
+}
+
+/// Second half: start serving from `fresh` and let the displaced instance drain.
+pub fn publishLocalDb(fresh: *LocalDb) void {
     fresh.setReady(true);
     const old = local_db.swap(fresh, .acq_rel);
     if (old) |o| o.retireAsync();
