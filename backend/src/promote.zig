@@ -2,8 +2,8 @@
 //!
 //! Behind ENABLE_SNAPSHOT_PROMOTE (absent = inert). Polls the channel's
 //! latest pointer, and when a new build appears: downloads to a `.part`
-//! file on the volume (bandwidth-capped — see downloadBwlimit), verifies
-//! EVERYTHING the manifest claims (size, sha256, doc count) plus semantic
+//! file on the volume, verifies EVERYTHING the manifest claims (size,
+//! sha256, doc count) plus semantic
 //! sentinels the manifest can't claim (no banned DIDs, no bridgy rows,
 //! FTS answers, platforms present), stages it as `local.db.new` +
 //! manifest sidecar, and adopts it IN-PROCESS: db.swapLocalDb opens a
@@ -12,6 +12,11 @@
 //! Deploy boots still adopt any staged .new via adoptPending, and a
 //! failed swap falls back to exit(0)+restart. The previous snapshot is
 //! kept as `local.db.prev` for one-command rollback.
+//!
+//! Staging shares a ~16MB/s volume and a 1GB page cache with live search,
+//! so the download (downloadBwlimit) and the sha256 read (verifyBytesPerSec)
+//! are paced to a fraction of the volume, and the candidate's pages are
+//! dropped as it goes (CacheShedder, sha256FilePaced).
 //!
 //! Promotion REJECTS, it never best-effort attaches: any gate failure
 //! deletes the .part and logs; serving continues on the current snapshot.
@@ -349,19 +354,25 @@ fn checkOnce(allocator: Allocator, io: Io) !void {
         logfire.warn("promote: free space in {s} unreadable — downloading without the disk gate", .{volume_dir});
     }
 
-    // keep the candidate out of the page cache for the whole staging run
-    // (download, sha256, quick_check) — see CacheShedder
+    // staging is paced so it never saturates the volume (~16MB/s on the app
+    // machine) and keeps the candidate out of the page cache, so serving keeps
+    // both its IO and its working set: see CacheShedder and sha256FilePaced
     const part_z = try std.fmt.allocPrintSentinel(arena, "{s}", .{part_path}, 0);
-    var shedder: CacheShedder = .{ .io = io, .path_z = part_z };
-    shedder.start();
-    defer shedder.finish();
-
-    try r2.downloadPaced(arena, io, cfg, m.snapshot_key, part_path, downloadBwlimit());
+    const download_started_ms = nowMs(io);
+    {
+        var shedder: CacheShedder = .{ .io = io, .path_z = part_z };
+        shedder.start();
+        defer shedder.finish();
+        try r2.downloadPaced(arena, io, cfg, m.snapshot_key, part_path, downloadBwlimit());
+    }
     errdefer unlinkZ(arena, part_path);
+    const download_ms = nowMs(io) - download_started_ms;
 
     // 5. verify bytes: exact size + sha256 against the manifest
     var sha_hex: [64]u8 = undefined;
-    const actual_size = try sha256File(io, part_path, &sha_hex);
+    const sha_started_ms = nowMs(io);
+    const actual_size = try sha256FilePaced(io, part_path, &sha_hex, verifyBytesPerSec());
+    const sha_ms = nowMs(io) - sha_started_ms;
     if (actual_size != m.byte_size) {
         logfire.err("promote: GATE FAIL size: got {d}, manifest says {d}", .{ actual_size, m.byte_size });
         return error.SizeGate;
@@ -371,9 +382,15 @@ fn checkOnce(allocator: Allocator, io: Io) !void {
         return error.Sha256Gate;
     }
 
-    // 6. verify contents: open read-only, run structural + semantic sentinels
+    // 6. verify contents: open read-only, run the semantic sentinels. No
+    //    shedding while they run (they revisit index pages), one drop after.
+    const verify_started_ms = nowMs(io);
     try verifySnapshot(arena, part_path, m);
-    shedder.finish(); // last pass while the file still has its .part name
+    dropFileCache(part_z.ptr);
+    const verify_ms = nowMs(io) - verify_started_ms;
+    logfire.info("promote: staged phases download={d}ms sha256={d}ms verify={d}ms ({d}MB)", .{
+        download_ms, sha_ms, verify_ms, actual_size >> 20,
+    });
 
     // 7. stage atomically: sidecar first, then the rename that makes it real
     try writeFile(io, staged_sidecar, manifest_bytes);
@@ -445,25 +462,40 @@ fn dropPrevFromCache(arena: Allocator, io: Io, live: []const u8) void {
     _ = std.os.linux.fadvise(file.handle, 0, 0, std.os.linux.POSIX_FADV.DONTNEED);
 }
 
-/// Write back and drop a file's pages from the page cache. Clean pages go
-/// immediately; dirty ones only after writeback, hence the fdatasync (linux
-/// allows it on a read-only fd, and it flushes another process's writes).
+const SYNC_FILE_RANGE_WAIT_BEFORE = 1;
+const SYNC_FILE_RANGE_WRITE = 2;
+const SYNC_FILE_RANGE_WAIT_AFTER = 4;
+
+/// Drop a file's clean pages from the page cache and start async writeback of
+/// its dirty ones (they drop on a later call, once written). Never a blocking
+/// flush: an fdatasync every second turned the download's writes into a sync
+/// writeback storm that starved search reads (test swap, 2026-12-04 09:46Z).
 fn dropFileCache(path_z: [*:0]const u8) void {
+    dropFileCacheFlags(path_z, SYNC_FILE_RANGE_WRITE);
+}
+
+fn dropFileCacheFlags(path_z: [*:0]const u8, sync_flags: usize) void {
     if (builtin.os.tag != .linux) return;
     const fd = std.c.open(path_z, .{ .ACCMODE = .RDONLY }, @as(std.c.mode_t, 0));
     if (fd < 0) return;
     defer _ = std.c.close(fd);
-    _ = std.os.linux.fdatasync(fd);
+    syncFileRange(fd, sync_flags);
     _ = std.os.linux.fadvise(fd, 0, 0, std.os.linux.POSIX_FADV.DONTNEED);
 }
 
-/// Staging streams the whole candidate snapshot through the page cache three
-/// times: rclone's writes, the sha256 read, and PRAGMA quick_check. The
-/// candidate is bigger than the 1GB app machine's RAM, so each pass evicted
-/// every page the serving snapshot's searches need (08:00Z adoption,
-/// 2026-12-04: keyword search 20-140s while staging ran). The candidate needs
-/// no cache residency until it is adopted, so this drops its pages every
-/// second for the whole staging run; serving keeps its working set.
+fn syncFileRange(fd: std.c.fd_t, flags: usize) void {
+    if (builtin.os.tag != .linux or builtin.cpu.arch != .x86_64) return;
+    _ = std.os.linux.syscall4(.sync_file_range, @as(usize, @bitCast(@as(isize, fd))), 0, 0, flags);
+}
+
+/// rclone's writes would otherwise park the whole candidate (bigger than the
+/// 1GB app machine's RAM) in the page cache, evicting every page the serving
+/// snapshot's searches need (08:00Z adoption, 2026-12-04: keyword search
+/// 20-140s while staging ran). The candidate needs no cache residency until
+/// it is adopted, so while the download runs this starts writeback and drops
+/// its pages every second. It runs for the download only: the sha256 pass
+/// drops its own pages inline, and shedding under the SQLite verify made it
+/// re-read the file five times over (7.9GB for a 1.5GB file, 2026-12-04).
 const CacheShedder = struct {
     io: Io,
     path_z: [:0]const u8,
@@ -483,7 +515,10 @@ const CacheShedder = struct {
         if (self.thread) |t| {
             t.join();
             self.thread = null;
-            dropFileCache(self.path_z.ptr);
+            // the ticks already started writeback of nearly everything, so
+            // waiting for the remainder here is short; then nothing is dirty
+            // and the drop takes every page
+            dropFileCacheFlags(self.path_z.ptr, SYNC_FILE_RANGE_WAIT_BEFORE | SYNC_FILE_RANGE_WRITE | SYNC_FILE_RANGE_WAIT_AFTER);
         }
     }
 
@@ -553,32 +588,35 @@ fn columnCount(comptime sql: []const u8) usize {
     return std.mem.count(u8, sql[0..from], ",") + 1;
 }
 
-/// Cap for the snapshot pull (rclone --bwlimit units). Default trades a
-/// slower staging download for an unstarved serving path on the shared vCPU.
+/// Cap for the snapshot pull (rclone --bwlimit units). The app machine's
+/// volume tops out around 16MB/s, so the default keeps the download's writes
+/// to about a quarter of it (~6 min for 1.5GB) and search keeps the rest.
 fn downloadBwlimit() []const u8 {
-    return getenv("PROMOTE_BWLIMIT") orelse "12M";
+    return getenv("PROMOTE_BWLIMIT") orelse "4M";
 }
 
-/// Structural + semantic sentinels on the downloaded snapshot. The manifest
-/// is the builder's claim; this is the consumer's independent check — and
-/// the semantic gates (banned/bridgy zero, platforms present, FTS answers)
-/// catch what byte equality can't: a faithfully-delivered bad build.
+/// Read rate for the staging sha256 pass, in MB/s (PROMOTE_VERIFY_MBPS).
+/// Same budget reasoning as downloadBwlimit.
+fn verifyBytesPerSec() u64 {
+    const mbps = std.fmt.parseInt(u64, getenv("PROMOTE_VERIFY_MBPS") orelse "", 10) catch 6;
+    return @max(mbps, 1) << 20;
+}
+
+fn nowMs(io: Io) i64 {
+    return @intCast(@divFloor(Io.Timestamp.now(io, .awake).nanoseconds, std.time.ns_per_ms));
+}
+
+/// Semantic sentinels on the downloaded snapshot. The manifest is the
+/// builder's claim; these gates (banned/bridgy zero, platforms present, FTS
+/// answers) catch what byte equality can't: a faithfully-delivered bad build.
+/// Page-structure integrity is not rechecked here: the builder runs PRAGMA
+/// quick_check on the final file and then hashes those exact bytes, so a
+/// matching sha256 already proves this file is the one that passed. Running
+/// it again read the whole candidate on a volume search shares.
 fn verifySnapshot(arena: Allocator, path: []const u8, m: Manifest) !void {
     const path_z = try std.fmt.allocPrintSentinel(arena, "{s}", .{path}, 0);
     const conn = zqlite.open(path_z.ptr, zqlite.OpenFlags.ReadOnly) catch return error.OpenGate;
     defer conn.close();
-
-    // quick_check: page-structure integrity (seconds, not minutes)
-    {
-        const row = conn.row("PRAGMA quick_check", .{}) catch return error.QuickCheckGate;
-        if (row) |r| {
-            defer r.deinit();
-            if (!std.mem.eql(u8, r.text(0), "ok")) {
-                logfire.err("promote: GATE FAIL quick_check: {s}", .{r.text(0)});
-                return error.QuickCheckGate;
-            }
-        } else return error.QuickCheckGate;
-    }
 
     // doc count must match the manifest exactly — the build is pinned to its
     // watermark, so there is no race to tolerate here
@@ -668,12 +706,20 @@ fn verifySnapshot(arena: Allocator, path: []const u8, m: Manifest) !void {
 
 /// Streaming sha256; returns byte count, writes lowercase hex into out_hex.
 pub fn sha256File(io: Io, path: []const u8, out_hex: *[64]u8) !u64 {
+    return sha256FilePaced(io, path, out_hex, 0);
+}
+
+/// sha256File, read at no more than `bytes_per_sec` (0 = unpaced), dropping
+/// each chunk from the page cache right after hashing it so the candidate
+/// never displaces the serving snapshot's pages.
+pub fn sha256FilePaced(io: Io, path: []const u8, out_hex: *[64]u8, bytes_per_sec: u64) !u64 {
     const file = try Io.Dir.openFileAbsolute(io, path, .{});
     defer file.close(io);
 
     var hasher = std.crypto.hash.sha2.Sha256.init(.{});
     var total: u64 = 0;
     var buf: [256 * 1024]u8 = undefined;
+    const started_ns = Io.Timestamp.now(io, .awake).nanoseconds;
     while (true) {
         const n = file.readStreaming(io, &.{&buf}) catch |err| switch (err) {
             error.EndOfStream => break,
@@ -681,7 +727,15 @@ pub fn sha256File(io: Io, path: []const u8, out_hex: *[64]u8) !u64 {
         };
         if (n == 0) break;
         hasher.update(buf[0..n]);
+        if (builtin.os.tag == .linux) {
+            _ = std.os.linux.fadvise(file.handle, @intCast(total), @intCast(n), std.os.linux.POSIX_FADV.DONTNEED);
+        }
         total += n;
+        if (bytes_per_sec > 0) {
+            const due_ns: i96 = @intCast(@divFloor(@as(u128, total) * std.time.ns_per_s, bytes_per_sec));
+            const ahead_ns = due_ns - (Io.Timestamp.now(io, .awake).nanoseconds - started_ns);
+            if (ahead_ns > 0) io.sleep(Io.Duration.fromNanoseconds(ahead_ns), .awake) catch {};
+        }
     }
     var digest: [32]u8 = undefined;
     hasher.final(&digest);
@@ -781,4 +835,37 @@ test "manifest parses builder output and ignores unknown fields" {
     try std.testing.expectEqualStrings("b1781159205-d85f", parsed.value.build_id);
     try std.testing.expectEqual(@as(u64, 344346624), parsed.value.byte_size);
     try std.testing.expectEqualStrings("staging", parsed.value.channel);
+}
+
+test "paced sha256 hashes the same bytes as the unpaced pass, at the paced rate" {
+    const io = std.testing.io;
+    const path = "/tmp/promote-sha-paced-test.bin";
+    _ = std.c.unlink(path);
+    defer _ = std.c.unlink(path);
+    {
+        const f = try Io.Dir.createFileAbsolute(io, path, .{});
+        defer f.close(io);
+        var chunk: [300 * 1024]u8 = undefined;
+        for (&chunk, 0..) |*b, i| b.* = @truncate(i *% 31);
+        try f.writeStreamingAll(io, &chunk);
+        try f.writeStreamingAll(io, &chunk);
+    }
+
+    var plain: [64]u8 = undefined;
+    const plain_n = try sha256File(io, path, &plain);
+
+    var paced: [64]u8 = undefined;
+    const started = nowMs(io);
+    const paced_n = try sha256FilePaced(io, path, &paced, 2 << 20);
+    const elapsed = nowMs(io) - started;
+
+    try std.testing.expectEqual(@as(u64, 600 * 1024), plain_n);
+    try std.testing.expectEqual(plain_n, paced_n);
+    try std.testing.expectEqualStrings(&plain, &paced);
+    // 600KB at 2MB/s is ~293ms; the pacing must actually hold the rate back
+    try std.testing.expect(elapsed >= 250);
+}
+
+test "verify rate defaults to 6MB/s" {
+    try std.testing.expectEqual(@as(u64, 6 << 20), verifyBytesPerSec());
 }
