@@ -942,6 +942,18 @@ fn withLocalDocRecencyOrder(comptime sql: []const u8) []const u8 {
 // (...)` — and FTS5 cannot take an IN-list as a rowid constraint, so that
 // was a second full scan of the query's posting union: 17s for "the*", 42
 // minutes for "a*" (docs/retro-2026-09-05-keyword-second-match-scan.md).
+//
+// The author filter is checked against the author's rowids (one covering
+// read of idx_documents_did, held as an in-memory list) BEFORE the documents
+// probe. It used to be `d2.did = ?`, which needs the documents row, so every
+// FTS match in the corpus cost a random read of the fat table. A
+// natural-language query ORs common words that match most of the corpus, so
+// an author-scoped search read ~all of documents from cold pages: 20-50s,
+// past the proxy timeout, a 502 on the author-scoped include_undiscoverable
+// route (2026-12-08, 2026-12-10). The unary + keeps the planner from handing
+// the list to FTS5 as rowid constraints: a rowid-pinned MATCH re-evaluates
+// the whole expression (prefix expansion included) per rowid, which measured
+// ~40ms per author document.
 fn localDocsFtsSql(comptime inner_extra_cond: []const u8) []const u8 {
     return
     \\SELECT d.uri, d.did, d.title,
@@ -958,7 +970,7 @@ fn localDocsFtsSql(comptime inner_extra_cond: []const u8) []const u8 {
     \\  JOIN documents d2 ON d2.rowid = f2.rowid
     \\  WHERE f2.documents_fts MATCH ?
     ++ inner_extra_cond ++ "\n" ++
-        \\  AND (? = '' OR d2.did = ?)
+        \\  AND (? = '' OR +f2.rowid IN (SELECT a.rowid FROM documents a WHERE a.did = ?))
         \\  AND (? = '' OR d2.created_at >= ?)
         \\  AND (d2.is_bridgyfed IS NULL OR d2.is_bridgyfed = 0) AND (d2.url_dead IS NULL OR d2.url_dead = 0)
         \\  ORDER BY score, f2.rowid LIMIT ?
@@ -2838,6 +2850,7 @@ test "keyword doc search: candidate pass probes documents by rowid, never a scan
             \\       ('at://doc/2', 'did:plc:b', 'r2', 'unrelated', 'nothing here', datetime('now', '-1 days'), 'other', '', 0, '', '')
         , .{});
         try w.exec("INSERT INTO documents_fts (rowid, uri, title, content) SELECT rowid, uri, title, content FROM documents", .{});
+        try w.exec("CREATE INDEX idx_documents_did ON documents(did)", .{});
     }
 
     var ldb = db.LocalDb.init(std.testing.allocator, tio);
@@ -2857,11 +2870,17 @@ test "keyword doc search: candidate pass probes documents by rowid, never a scan
         defer plan.deinit();
         var saw_rowid_probe = false;
         var saw_outer_probe = false;
+        var saw_author_list = false;
         var fts_scans: usize = 0;
         while (plan.next()) |prow| {
             const detail = prow.text(3);
             if (std.mem.indexOf(u8, detail, "SEARCH d2 USING INTEGER PRIMARY KEY (rowid=?)") != null) saw_rowid_probe = true;
             if (std.mem.indexOf(u8, detail, "SEARCH d USING INTEGER PRIMARY KEY (rowid=?)") != null) saw_outer_probe = true;
+            // regression (2026-12-10): the author filter comes from the did
+            // index, not from each match's documents row
+            if (std.mem.indexOf(u8, detail, "SEARCH a USING COVERING INDEX idx_documents_did") != null) saw_author_list = true;
+            // ...and is never pushed into FTS5 as per-rowid MATCHes
+            try std.testing.expect(std.mem.indexOf(u8, detail, "VIRTUAL TABLE INDEX 0:=") == null);
             if (std.mem.indexOf(u8, detail, "SCAN f2") != null or std.mem.indexOf(u8, detail, "SCAN documents_fts") != null) fts_scans += 1;
             // the fat documents probe must never drive the candidate pass
             try std.testing.expect(std.mem.indexOf(u8, detail, "AUTOMATIC") == null);
@@ -2869,6 +2888,7 @@ test "keyword doc search: candidate pass probes documents by rowid, never a scan
         }
         try std.testing.expect(saw_rowid_probe);
         try std.testing.expect(saw_outer_probe);
+        try std.testing.expect(saw_author_list);
         // regression (2026-09-05): a second MATCH in the outer query — FTS5's
         // snippet() needs a cursor, and `rowid IN (...)` is not a rowid
         // constraint to FTS5 — scanned every posting of the query twice
@@ -2925,6 +2945,10 @@ test "keyword doc search: candidate pass probes documents by rowid, never a scan
     // filtered path (author present) still uses the full-scan SQL and agrees
     const out_author = try searchLocal(arena.allocator(), &ldb, "atproto", null, null, null, "did:plc:a", .{ .include_undiscoverable = true, .show_labeled = true });
     try std.testing.expect(std.mem.indexOf(u8, out_author, "at://doc/1") != null);
+    // ...and the author filter really filters: a word both docs share
+    const out_author_b = try searchLocal(arena.allocator(), &ldb, "atproto nothing", null, null, null, "did:plc:b", .{ .include_undiscoverable = true, .show_labeled = true });
+    try std.testing.expect(std.mem.indexOf(u8, out_author_b, "at://doc/2") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out_author_b, "at://doc/1") == null);
     // snippet-free variant (hybrid fusion) agrees on the result set
     const out_nosnip = try searchLocal(arena.allocator(), &ldb, "atproto", null, null, null, null, .{ .include_undiscoverable = true, .show_labeled = true, .include_snippets = false });
     try std.testing.expect(std.mem.indexOf(u8, out_nosnip, "at://doc/1") != null);
