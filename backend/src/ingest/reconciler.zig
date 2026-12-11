@@ -816,10 +816,14 @@ test "an empty batch claims nothing" {
     try std.testing.expectEqual(@as(?usize, null), claimNext(&next, 0));
 }
 
+fn testDbPath(buf: *[96]u8, comptime name: []const u8) [:0]const u8 {
+    return std.mem.printSentinel(buf, "/tmp/" ++ name ++ "-{d}.db", .{std.c.getpid()}, 0) catch unreachable;
+}
 test "failed oldest records leave room for healthy records and retry state survives reopen" {
     const zqlite = @import("zqlite");
     const testing = std.testing;
-    const path = "/tmp/pub-search-reconcile-queue-test.db";
+    var path_buf: [96]u8 = undefined;
+    const path = testDbPath(&path_buf, "pub-search-reconcile-queue-test");
     _ = std.c.unlink(path);
     defer _ = std.c.unlink(path);
     const flags = zqlite.OpenFlags.Create | zqlite.OpenFlags.ReadWrite;

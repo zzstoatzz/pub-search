@@ -488,11 +488,15 @@ fn rmTestDb(path: [:0]const u8) void {
     deleteDbFiles(path);
 }
 
+fn testDbPath(buf: *[96]u8, comptime name: []const u8) [:0]const u8 {
+    return std.mem.printSentinel(buf, "/tmp/" ++ name ++ "-{d}.db", .{std.c.getpid()}, 0) catch unreachable;
+}
 test "overlay upsert is idempotent: replay leaves one row, one fts entry, one tag set" {
     var threaded = Io.Threaded.init(testing.allocator, .{});
     defer threaded.deinit();
     const io = threaded.io();
-    const path = "/tmp/overlay-test-idempotent.db";
+    var path_buf: [96]u8 = undefined;
+    const path = testDbPath(&path_buf, "overlay-test-idempotent");
     rmTestDb(path);
     defer rmTestDb(path);
     var o = try testOverlay(io, path);
@@ -513,7 +517,8 @@ test "overlay tombstone suppresses fts and survives as a deleted row" {
     var threaded = Io.Threaded.init(testing.allocator, .{});
     defer threaded.deinit();
     const io = threaded.io();
-    const path = "/tmp/overlay-test-tombstone.db";
+    var path_buf: [96]u8 = undefined;
+    const path = testDbPath(&path_buf, "overlay-test-tombstone");
     rmTestDb(path);
     defer rmTestDb(path);
     var o = try testOverlay(io, path);
@@ -534,7 +539,8 @@ test "overlay compact drops rows at-or-below the watermark, keeps newer" {
     var threaded = Io.Threaded.init(testing.allocator, .{});
     defer threaded.deinit();
     const io = threaded.io();
-    const path = "/tmp/overlay-test-compact.db";
+    var path_buf: [96]u8 = undefined;
+    const path = testDbPath(&path_buf, "overlay-test-compact");
     rmTestDb(path);
     defer rmTestDb(path);
     var o = try testOverlay(io, path);
@@ -567,7 +573,8 @@ test "overlay compact with empty watermark is a no-op" {
     var threaded = Io.Threaded.init(testing.allocator, .{});
     defer threaded.deinit();
     const io = threaded.io();
-    const path = "/tmp/overlay-test-compact-empty.db";
+    var path_buf: [96]u8 = undefined;
+    const path = testDbPath(&path_buf, "overlay-test-compact-empty");
     rmTestDb(path);
     defer rmTestDb(path);
     var o = try testOverlay(io, path);
@@ -582,7 +589,8 @@ test "overlay enforceCap sheds oldest rows first" {
     var threaded = Io.Threaded.init(testing.allocator, .{});
     defer threaded.deinit();
     const io = threaded.io();
-    const path = "/tmp/overlay-test-cap.db";
+    var path_buf: [96]u8 = undefined;
+    const path = testDbPath(&path_buf, "overlay-test-cap");
     rmTestDb(path);
     defer rmTestDb(path);
     var o = try testOverlay(io, path);
@@ -609,7 +617,8 @@ test "overlay stats reports rows, tombstones, and watermark" {
     var threaded = Io.Threaded.init(testing.allocator, .{});
     defer threaded.deinit();
     const io = threaded.io();
-    const path = "/tmp/overlay-test-stats.db";
+    var path_buf: [96]u8 = undefined;
+    const path = testDbPath(&path_buf, "overlay-test-stats");
     rmTestDb(path);
     defer rmTestDb(path);
     var o = try testOverlay(io, path);
@@ -629,7 +638,8 @@ test "overlay fts rows are keyed by documents_overlay rowid across replays and t
     var threaded = Io.Threaded.init(testing.allocator, .{});
     defer threaded.deinit();
     const io = threaded.io();
-    const path = "/tmp/overlay-test-rowid-key.db";
+    var path_buf: [96]u8 = undefined;
+    const path = testDbPath(&path_buf, "overlay-test-rowid-key");
     rmTestDb(path);
     defer rmTestDb(path);
     var o = try testOverlay(io, path);
@@ -657,7 +667,8 @@ test "overlay opened from a pre-rowid-key file rebuilds its fts once" {
     var threaded = Io.Threaded.init(testing.allocator, .{});
     defer threaded.deinit();
     const io = threaded.io();
-    const path = "/tmp/overlay-test-rekey.db";
+    var path_buf: [96]u8 = undefined;
+    const path = testDbPath(&path_buf, "overlay-test-rekey");
     rmTestDb(path);
     defer rmTestDb(path);
 

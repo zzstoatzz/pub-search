@@ -696,8 +696,12 @@ test "hot set column counts" {
     try std.testing.expectEqual(@as(usize, 1), columnCount(HOT_SET[6]));
 }
 
+fn testDbPath(buf: *[96]u8, comptime name: []const u8) [:0]const u8 {
+    return std.mem.printSentinel(buf, "/tmp/" ++ name ++ "-{d}.db", .{std.c.getpid()}, 0) catch unreachable;
+}
 test "warm hot set reads fts shadow tables and tolerates missing ones" {
-    const path = "/tmp/promote-warm-test.db";
+    var path_buf: [96]u8 = undefined;
+    const path = testDbPath(&path_buf, "promote-warm-test");
     _ = std.c.unlink(path);
     defer _ = std.c.unlink(path);
     {
