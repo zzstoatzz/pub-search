@@ -1015,6 +1015,36 @@ fn localDocsAuthorFtsSql(comptime inner_extra_cond: []const u8) []const u8 {
 const LOCAL_DOCS_AUTHOR_FTS_SQL = localDocsAuthorFtsSql("");
 const LOCAL_DOCS_AUTHOR_FTS_PLATFORM_SQL = localDocsAuthorFtsSql("\n  AND d2.platform = ?");
 
+// Author-scoped publication match, for the same reason as above: joining
+// publications_fts to documents reads every document of every matching
+// publication before the author test (21 s cold for one question, 2026-12-11).
+// The matched publications are materialized once from the FTS index and the
+// author's documents look them up.
+fn localBasePathAuthorSql(comptime extra_cond: []const u8) []const u8 {
+    return
+    \\WITH m AS MATERIALIZED (
+    \\  SELECT uri, rank FROM publications_fts WHERE publications_fts MATCH ?
+    \\)
+    \\SELECT d.uri, d.did, d.title, '' as snippet,
+    \\  d.created_at, d.rkey, p.base_path,
+    \\  1 as has_publication, d.platform, COALESCE(d.path, '') as path,
+    \\  COALESCE(d.cover_image, '') as cover_image,
+    \\  COALESCE(p.name, '') as publication_name
+    \\FROM documents d
+    \\JOIN m ON m.uri = d.publication_uri
+    \\JOIN publications p ON p.uri = d.publication_uri
+    \\WHERE d.did = ? AND (? = '' OR d.created_at >= ?)
+    ++ extra_cond ++ "\n" ++
+        \\AND (d.is_bridgyfed IS NULL OR d.is_bridgyfed = 0) AND (d.url_dead IS NULL OR d.url_dead = 0)
+        \\ORDER BY m.rank + COALESCE((julianday('now') - julianday(NULLIF(d.created_at, ''))) / 30.0, 120.0), d.uri LIMIT ?
+    ;
+}
+
+// Args: (fts_query, author, since, since, candidate_limit); the platform
+// variant takes the platform right after the second since.
+const LOCAL_BASE_PATH_AUTHOR_SQL = localBasePathAuthorSql("");
+const LOCAL_BASE_PATH_AUTHOR_PLATFORM_SQL = localBasePathAuthorSql("\nAND d.platform = ?");
+
 /// Bounded candidate pass for unfiltered searches. The two-phase query above
 /// still probes the covering index once per FTS match, which for common words
 /// is corpus-proportional ("what" = 24.6k of 71k docs; 7.4s in prod,
@@ -1426,19 +1456,22 @@ fn searchLocal(alloc: Allocator, local: *db.LocalDb, query: []const u8, tag_filt
         try ov.emitUpTo(std.math.inf(f64), alloc, &jw, &seen_uris, &seen_authors, &result_count, options);
 
         // base_path search with platform
-        var bp_rows = try local.query(withLocalDocRecencyOrder(
-            \\SELECT d.uri, d.did, d.title, '' as snippet,
-            \\  d.created_at, d.rkey, p.base_path,
-            \\  1 as has_publication, d.platform, COALESCE(d.path, '') as path,
-            \\  COALESCE(d.cover_image, '') as cover_image,
-            \\  COALESCE(p.name, '') as publication_name
-            \\FROM documents d
-            \\JOIN publications p ON d.publication_uri = p.uri
-            \\JOIN publications_fts pf ON p.uri = pf.uri
-            \\WHERE publications_fts MATCH ? AND d.platform = ? AND (? = '' OR d.did = ?)
-            \\AND (? = '' OR d.created_at >= ?)
-            \\AND (d.is_bridgyfed IS NULL OR d.is_bridgyfed = 0) AND (d.url_dead IS NULL OR d.url_dead = 0)
-        ), .{ fts_query, platform, author_val, author_val, since_val, since_val, candidate_limit });
+        var bp_rows = if (author_val.len > 0)
+            try local.query(LOCAL_BASE_PATH_AUTHOR_PLATFORM_SQL, .{ fts_query, author_val, since_val, since_val, platform, candidate_limit })
+        else
+            try local.query(withLocalDocRecencyOrder(
+                \\SELECT d.uri, d.did, d.title, '' as snippet,
+                \\  d.created_at, d.rkey, p.base_path,
+                \\  1 as has_publication, d.platform, COALESCE(d.path, '') as path,
+                \\  COALESCE(d.cover_image, '') as cover_image,
+                \\  COALESCE(p.name, '') as publication_name
+                \\FROM documents d
+                \\JOIN publications p ON d.publication_uri = p.uri
+                \\JOIN publications_fts pf ON p.uri = pf.uri
+                \\WHERE publications_fts MATCH ? AND d.platform = ? AND (? = '' OR d.did = ?)
+                \\AND (? = '' OR d.created_at >= ?)
+                \\AND (d.is_bridgyfed IS NULL OR d.is_bridgyfed = 0) AND (d.url_dead IS NULL OR d.url_dead = 0)
+            ), .{ fts_query, platform, author_val, author_val, since_val, since_val, candidate_limit });
         defer bp_rows.deinit();
 
         while (bp_rows.next()) |row| {
@@ -1501,19 +1534,22 @@ fn searchLocal(alloc: Allocator, local: *db.LocalDb, query: []const u8, tag_filt
         }
 
         // base_path search
-        var bp_rows = try local.query(withLocalDocRecencyOrder(
-            \\SELECT d.uri, d.did, d.title, '' as snippet,
-            \\  d.created_at, d.rkey, p.base_path,
-            \\  1 as has_publication, d.platform, COALESCE(d.path, '') as path,
-            \\  COALESCE(d.cover_image, '') as cover_image,
-            \\  COALESCE(p.name, '') as publication_name
-            \\FROM documents d
-            \\JOIN publications p ON d.publication_uri = p.uri
-            \\JOIN publications_fts pf ON p.uri = pf.uri
-            \\WHERE publications_fts MATCH ? AND (? = '' OR d.did = ?)
-            \\AND (? = '' OR d.created_at >= ?)
-            \\AND (d.is_bridgyfed IS NULL OR d.is_bridgyfed = 0) AND (d.url_dead IS NULL OR d.url_dead = 0)
-        ), .{ fts_query, author_val, author_val, since_val, since_val, candidate_limit });
+        var bp_rows = if (author_val.len > 0)
+            try local.query(LOCAL_BASE_PATH_AUTHOR_SQL, .{ fts_query, author_val, since_val, since_val, candidate_limit })
+        else
+            try local.query(withLocalDocRecencyOrder(
+                \\SELECT d.uri, d.did, d.title, '' as snippet,
+                \\  d.created_at, d.rkey, p.base_path,
+                \\  1 as has_publication, d.platform, COALESCE(d.path, '') as path,
+                \\  COALESCE(d.cover_image, '') as cover_image,
+                \\  COALESCE(p.name, '') as publication_name
+                \\FROM documents d
+                \\JOIN publications p ON d.publication_uri = p.uri
+                \\JOIN publications_fts pf ON p.uri = pf.uri
+                \\WHERE publications_fts MATCH ? AND (? = '' OR d.did = ?)
+                \\AND (? = '' OR d.created_at >= ?)
+                \\AND (d.is_bridgyfed IS NULL OR d.is_bridgyfed = 0) AND (d.url_dead IS NULL OR d.url_dead = 0)
+            ), .{ fts_query, author_val, author_val, since_val, since_val, candidate_limit });
         defer bp_rows.deinit();
 
         {
@@ -2889,6 +2925,14 @@ test "keyword doc search: candidate pass probes documents by rowid, never a scan
             \\       ('at://doc/3', 'did:plc:c', 'r3', 'more atproto', 'atproto from someone else', datetime('now', '-2 days'), 'leaflet', '', 0, '', '')
         , .{});
         try w.exec("INSERT INTO documents_fts (rowid, uri, title, content) SELECT rowid, uri, title, content FROM documents", .{});
+        // documents that match only through their publication's name
+        try w.exec("INSERT INTO publications (uri, did, rkey, name, description, base_path, platform) VALUES ('at://pub/w', 'did:plc:a', 'w', 'atproto weekly', '', 'weekly.example', 'leaflet')", .{});
+        try w.exec("INSERT INTO publications_fts (uri, name, description, base_path) SELECT uri, name, description, base_path FROM publications", .{});
+        try w.exec(
+            \\INSERT INTO documents (uri, did, rkey, title, content, created_at, platform, publication_uri, base_path, has_publication, path, cover_image)
+            \\VALUES ('at://doc/4', 'did:plc:a', 'r4', 'issue four', 'plain words', datetime('now', '-4 days'), 'leaflet', 'at://pub/w', 'weekly.example', 1, '', ''),
+            \\       ('at://doc/5', 'did:plc:b', 'r5', 'guest issue', 'plain words', datetime('now', '-5 days'), 'leaflet', 'at://pub/w', 'weekly.example', 1, '', '')
+        , .{});
     }
 
     var ldb = db.LocalDb.init(std.testing.allocator, tio);
@@ -2991,6 +3035,31 @@ test "keyword doc search: candidate pass probes documents by rowid, never a scan
         try std.testing.expectEqual(@as(usize, 1), fts_scans);
     }
 
+    // author scope over publication matches: the matched publications are
+    // materialized from the FTS index once and the author's documents come
+    // from the did index, instead of reading every document of every
+    // matching publication before the author test.
+    inline for (.{ LOCAL_BASE_PATH_AUTHOR_SQL, LOCAL_BASE_PATH_AUTHOR_PLATFORM_SQL }, .{ false, true }) |sql, has_platform| {
+        var plan = if (has_platform)
+            try ldb.query("EXPLAIN QUERY PLAN " ++ sql, .{ "\"atproto\"*", "did:plc:a", "", "", "leaflet", @as(usize, 83) })
+        else
+            try ldb.query("EXPLAIN QUERY PLAN " ++ sql, .{ "\"atproto\"*", "did:plc:a", "", "", @as(usize, 83) });
+        defer plan.deinit();
+        var saw_did_index = false;
+        var saw_materialize = false;
+        var fts_scans: usize = 0;
+        while (plan.next()) |prow| {
+            const detail = prow.text(3);
+            if (std.mem.indexOf(u8, detail, "SEARCH d USING INDEX idx_documents_did (did=?)") != null) saw_did_index = true;
+            if (std.mem.indexOf(u8, detail, "MATERIALIZE m") != null) saw_materialize = true;
+            if (std.mem.indexOf(u8, detail, "SCAN publications_fts") != null) fts_scans += 1;
+            try std.testing.expect(std.mem.indexOf(u8, detail, "SCAN d ") == null);
+        }
+        try std.testing.expect(saw_did_index);
+        try std.testing.expect(saw_materialize);
+        try std.testing.expectEqual(@as(usize, 1), fts_scans);
+    }
+
     // end-to-end: the matching doc comes back with its snippet — and the
     // unfiltered path (which routes through the prefilter SQL) agrees with it
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -3009,6 +3078,14 @@ test "keyword doc search: candidate pass probes documents by rowid, never a scan
     try std.testing.expect(std.mem.indexOf(u8, out_other, "at://doc/1") == null);
     const out_wrong_platform = try searchLocal(arena.allocator(), &ldb, "atproto", null, "leaflet", null, "did:plc:a", .{ .include_undiscoverable = true, .show_labeled = true });
     try std.testing.expect(std.mem.indexOf(u8, out_wrong_platform, "at://doc/1") == null);
+    // publication-name matches stay scoped to the author too
+    try std.testing.expect(std.mem.indexOf(u8, out_author, "at://doc/4") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out_author, "at://doc/5") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out_wrong_platform, "at://doc/4") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out_wrong_platform, "at://doc/5") == null);
+    const out_pub_other = try searchLocal(arena.allocator(), &ldb, "atproto", null, "leaflet", null, "did:plc:b", .{ .include_undiscoverable = true, .show_labeled = true });
+    try std.testing.expect(std.mem.indexOf(u8, out_pub_other, "at://doc/5") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out_pub_other, "at://doc/4") == null);
     // snippet-free variant (hybrid fusion) agrees on the result set
     const out_nosnip = try searchLocal(arena.allocator(), &ldb, "atproto", null, null, null, null, .{ .include_undiscoverable = true, .show_labeled = true, .include_snippets = false });
     try std.testing.expect(std.mem.indexOf(u8, out_nosnip, "at://doc/1") != null);
