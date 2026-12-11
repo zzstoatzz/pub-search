@@ -972,6 +972,49 @@ fn localDocsFtsSql(comptime inner_extra_cond: []const u8) []const u8 {
 const LOCAL_DOCS_FTS_SQL = localDocsFtsSql("");
 const LOCAL_DOCS_FTS_PLATFORM_SQL = localDocsFtsSql("\n    AND d2.platform = ?");
 
+// Author-scoped keyword search. The shape above probes documents once per FTS
+// match before it can test the author, so its cost follows the query's whole
+// posting union: a question full of common words touched most of the corpus
+// and, with a cold page cache, ran past the 20 s proxy timeout for one
+// author's few hundred documents (502s, 2026-12-10). Here the author's rowids
+// come from idx_documents_did and filter the FTS scan in memory, so only that
+// author's matches reach the documents probe. The unary `+` keeps SQLite from
+// handing the IN-list to FTS5 as a rowid constraint, which re-runs the MATCH
+// (and re-expands any prefix term) once per author document.
+fn localDocsAuthorFtsSql(comptime inner_extra_cond: []const u8) []const u8 {
+    return
+    \\SELECT d.uri, d.did, d.title,
+    \\  substr(d.content, 1, 8000) as snippet,
+    \\  d.created_at, d.rkey, d.base_path, d.has_publication,
+    \\  d.platform, COALESCE(d.path, '') as path,
+    \\  COALESCE(d.cover_image, '') as cover_image,
+    \\  COALESCE(p.name, '') as publication_name,
+    \\  cand.score AS merge_score
+    \\FROM (
+    \\  SELECT c.rid AS rid,
+    \\    c.rank + COALESCE((julianday('now') - julianday(NULLIF(d2.created_at, ''))) / 30.0, 120.0) AS score
+    \\  FROM (
+    \\    SELECT rowid AS rid, rank FROM documents_fts
+    \\    WHERE documents_fts MATCH ?
+    \\    AND +rowid IN (SELECT rowid FROM documents WHERE did = ?)
+    \\  ) c
+    \\  JOIN documents d2 ON d2.rowid = c.rid
+    \\  WHERE (? = '' OR d2.created_at >= ?)
+    ++ inner_extra_cond ++ "\n" ++
+        \\  AND (d2.is_bridgyfed IS NULL OR d2.is_bridgyfed = 0) AND (d2.url_dead IS NULL OR d2.url_dead = 0)
+        \\  ORDER BY score, c.rid LIMIT ?
+        \\) cand
+        \\JOIN documents d ON d.rowid = cand.rid
+        \\LEFT JOIN publications p ON d.publication_uri = p.uri
+        \\ORDER BY cand.score, d.uri LIMIT ?
+    ;
+}
+
+// Args: (fts_query, author, since, since, candidate_limit, candidate_limit);
+// the platform variant takes the platform right after the second since.
+const LOCAL_DOCS_AUTHOR_FTS_SQL = localDocsAuthorFtsSql("");
+const LOCAL_DOCS_AUTHOR_FTS_PLATFORM_SQL = localDocsAuthorFtsSql("\n  AND d2.platform = ?");
+
 /// Bounded candidate pass for unfiltered searches. The two-phase query above
 /// still probes the covering index once per FTS match, which for common words
 /// is corpus-proportional ("what" = 24.6k of 71k docs; 7.4s in prod,
@@ -1355,7 +1398,10 @@ fn searchLocal(alloc: Allocator, local: *db.LocalDb, query: []const u8, tag_filt
 
     // document content search
     if (platform_filter) |platform| {
-        var rows = try local.query(LOCAL_DOCS_FTS_PLATFORM_SQL, .{ fts_query, platform, author_val, author_val, since_val, since_val, candidate_limit, candidate_limit });
+        var rows = if (author_val.len > 0)
+            try local.query(LOCAL_DOCS_AUTHOR_FTS_PLATFORM_SQL, .{ fts_query, author_val, since_val, since_val, platform, candidate_limit, candidate_limit })
+        else
+            try local.query(LOCAL_DOCS_FTS_PLATFORM_SQL, .{ fts_query, platform, author_val, author_val, since_val, since_val, candidate_limit, candidate_limit });
         defer rows.deinit();
 
         while (rows.next()) |row| {
@@ -1414,10 +1460,13 @@ fn searchLocal(alloc: Allocator, local: *db.LocalDb, query: []const u8, tag_filt
     } else {
         // no platform filter. Unfiltered searches take the bounded candidate
         // pass (common words otherwise probe the covering index once per
-        // match — corpus-proportional); author/since need the full match set.
-        var rows = if (author_val.len == 0 and since_val.len == 0 and !options.include_snippets)
+        // match — corpus-proportional); author/since need the full match set,
+        // and an author scope drives from that author's documents.
+        var rows = if (author_val.len > 0)
+            try local.query(LOCAL_DOCS_AUTHOR_FTS_SQL, .{ fts_query, author_val, since_val, since_val, candidate_limit, candidate_limit })
+        else if (since_val.len == 0 and !options.include_snippets)
             try local.query(LOCAL_DOCS_FTS_PREFILTER_NOSNIP_SQL, .{ fts_query, CANDIDATE_PREFILTER_K, candidate_limit, candidate_limit })
-        else if (author_val.len == 0 and since_val.len == 0)
+        else if (since_val.len == 0)
             try local.query(LOCAL_DOCS_FTS_PREFILTER_SQL, .{ fts_query, CANDIDATE_PREFILTER_K, candidate_limit, candidate_limit })
         else
             try local.query(LOCAL_DOCS_FTS_SQL, .{ fts_query, author_val, author_val, since_val, since_val, candidate_limit, candidate_limit });
@@ -2832,10 +2881,12 @@ test "keyword doc search: candidate pass probes documents by rowid, never a scan
         try w.exec("CREATE TABLE publications (uri TEXT PRIMARY KEY, did TEXT, rkey TEXT, name TEXT, description TEXT, base_path TEXT, platform TEXT)", .{});
         try w.exec("CREATE VIRTUAL TABLE documents_fts USING fts5(uri UNINDEXED, title, content, content='documents', content_rowid='rowid')", .{});
         try w.exec("CREATE VIRTUAL TABLE publications_fts USING fts5(uri UNINDEXED, name, description, base_path)", .{});
+        try w.exec("CREATE INDEX idx_documents_did ON documents(did)", .{});
         try w.exec(
             \\INSERT INTO documents (uri, did, rkey, title, content, created_at, platform, base_path, has_publication, path, cover_image)
             \\VALUES ('at://doc/1', 'did:plc:a', 'r1', 'atproto notes', 'a body about atproto', datetime('now', '-3 days'), 'other', '', 0, '', ''),
-            \\       ('at://doc/2', 'did:plc:b', 'r2', 'unrelated', 'nothing here', datetime('now', '-1 days'), 'other', '', 0, '', '')
+            \\       ('at://doc/2', 'did:plc:b', 'r2', 'unrelated', 'nothing here', datetime('now', '-1 days'), 'other', '', 0, '', ''),
+            \\       ('at://doc/3', 'did:plc:c', 'r3', 'more atproto', 'atproto from someone else', datetime('now', '-2 days'), 'leaflet', '', 0, '', '')
         , .{});
         try w.exec("INSERT INTO documents_fts (rowid, uri, title, content) SELECT rowid, uri, title, content FROM documents", .{});
     }
@@ -2914,6 +2965,32 @@ test "keyword doc search: candidate pass probes documents by rowid, never a scan
         try std.testing.expectEqual(@as(usize, 1), fts_scans);
     }
 
+    // author scope: the author's rowids come from the did index and filter the
+    // single FTS scan. FTS5 must not receive them as a rowid constraint
+    // ("INDEX 0:=M"), which re-runs the MATCH per author document.
+    inline for (.{ LOCAL_DOCS_AUTHOR_FTS_SQL, LOCAL_DOCS_AUTHOR_FTS_PLATFORM_SQL }, .{ false, true }) |sql, has_platform| {
+        var plan = if (has_platform)
+            try ldb.query("EXPLAIN QUERY PLAN " ++ sql, .{ "\"atproto\"*", "did:plc:a", "", "", "other", @as(usize, 83), @as(usize, 83) })
+        else
+            try ldb.query("EXPLAIN QUERY PLAN " ++ sql, .{ "\"atproto\"*", "did:plc:a", "", "", @as(usize, 83), @as(usize, 83) });
+        defer plan.deinit();
+        var saw_did_index = false;
+        var saw_rowid_probe = false;
+        var fts_scans: usize = 0;
+        while (plan.next()) |prow| {
+            const detail = prow.text(3);
+            if (std.mem.indexOf(u8, detail, "USING COVERING INDEX idx_documents_did (did=?)") != null) saw_did_index = true;
+            if (std.mem.indexOf(u8, detail, "SEARCH d2 USING INTEGER PRIMARY KEY (rowid=?)") != null) saw_rowid_probe = true;
+            if (std.mem.indexOf(u8, detail, "SCAN documents_fts") != null) fts_scans += 1;
+            try std.testing.expect(std.mem.indexOf(u8, detail, "INDEX 0:=") == null);
+            try std.testing.expect(std.mem.indexOf(u8, detail, "AUTOMATIC") == null);
+            try std.testing.expect(std.mem.indexOf(u8, detail, "SCAN d2") == null);
+        }
+        try std.testing.expect(saw_did_index);
+        try std.testing.expect(saw_rowid_probe);
+        try std.testing.expectEqual(@as(usize, 1), fts_scans);
+    }
+
     // end-to-end: the matching doc comes back with its snippet — and the
     // unfiltered path (which routes through the prefilter SQL) agrees with it
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -2922,9 +2999,16 @@ test "keyword doc search: candidate pass probes documents by rowid, never a scan
     try std.testing.expect(std.mem.indexOf(u8, out, "at://doc/1") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "\"snippet\":\"a body about atproto\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "at://doc/2") == null);
-    // filtered path (author present) still uses the full-scan SQL and agrees
+    // author scope returns only that author's matches, with or without platform
     const out_author = try searchLocal(arena.allocator(), &ldb, "atproto", null, null, null, "did:plc:a", .{ .include_undiscoverable = true, .show_labeled = true });
     try std.testing.expect(std.mem.indexOf(u8, out_author, "at://doc/1") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out_author, "\"snippet\":\"a body about atproto\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out_author, "at://doc/3") == null);
+    const out_other = try searchLocal(arena.allocator(), &ldb, "atproto", null, "leaflet", null, "did:plc:c", .{ .include_undiscoverable = true, .show_labeled = true });
+    try std.testing.expect(std.mem.indexOf(u8, out_other, "at://doc/3") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out_other, "at://doc/1") == null);
+    const out_wrong_platform = try searchLocal(arena.allocator(), &ldb, "atproto", null, "leaflet", null, "did:plc:a", .{ .include_undiscoverable = true, .show_labeled = true });
+    try std.testing.expect(std.mem.indexOf(u8, out_wrong_platform, "at://doc/1") == null);
     // snippet-free variant (hybrid fusion) agrees on the result set
     const out_nosnip = try searchLocal(arena.allocator(), &ldb, "atproto", null, null, null, null, .{ .include_undiscoverable = true, .show_labeled = true, .include_snippets = false });
     try std.testing.expect(std.mem.indexOf(u8, out_nosnip, "at://doc/1") != null);
