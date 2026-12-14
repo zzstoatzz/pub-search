@@ -836,7 +836,10 @@ test "failed oldest records leave room for healthy records and retry state survi
         for (@import("../db/migrations.zig").migrations) |migration| {
             if (!mem.eql(u8, migration.id, "023_reconcile_schedule")) continue;
             var statements = mem.tokenizeScalar(u8, migration.sql.?, ';');
-            while (statements.next()) |sql| try c.exec(sql, .{});
+            while (statements.next()) |sql| {
+                if (mem.trim(u8, sql, " \t\r\n").len == 0) continue;
+                try c.execDynamic(sql, .{});
+            }
         }
         {
             const r = (try c.row(QUEUE_SQL, .{ now, 1 })).?;
@@ -887,7 +890,7 @@ test "failed oldest records leave room for healthy records and retry state survi
         var rows = try c.rows("EXPLAIN QUERY PLAN " ++ QUEUE_SQL, .{ now, 200 });
         defer rows.deinit();
         var indexed = false;
-        while (rows.next()) |r| {
+        while (try rows.next()) |r| {
             if (mem.indexOf(u8, r.text(3), "idx_documents_reconcile_after") != null) indexed = true;
             try testing.expect(mem.indexOf(u8, r.text(3), "TEMP B-TREE") == null);
         }

@@ -592,7 +592,7 @@ fn getTagsLocal(alloc: Allocator, local: *db.LocalDb) ![]const u8 {
 
     var jw: json.Stringify = .{ .writer = &output.writer };
     try jw.beginArray();
-    while (rows.next()) |row| {
+    while (try rows.next()) |row| {
         const r = TagsQuery.fromRow(row, TagsRow);
         try jw.write(TagJson{ .tag = r.tag, .count = r.count });
     }
@@ -1340,7 +1340,7 @@ fn handleOverlayStatus(request: *http.Server.Request) !void {
     if (rows) |*r| {
         defer r.deinit();
         var first = true;
-        while (r.next()) |row| {
+        while (try r.next()) |row| {
             if (!first) try out.append(alloc, ',');
             first = false;
             try out.print(alloc, "{{\"uri\":{f},\"deleted\":{d},\"indexed_at\":\"{s}\"}}", .{

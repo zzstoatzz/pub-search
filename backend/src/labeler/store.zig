@@ -141,7 +141,7 @@ pub const Store = struct {
 
         try w.writeAll(" ORDER BY seq ASC LIMIT ?");
 
-        const stmt = try self.conn.prepare(w.buffered());
+        const stmt = try self.conn.prepareDynamic(w.buffered());
         errdefer stmt.deinit();
 
         var idx: usize = 0;
@@ -167,7 +167,7 @@ pub const Store = struct {
         }
         try stmt.bindValue(filter.limit, idx);
 
-        var r: zqlite.Rows = .{ .stmt = stmt, .err = null };
+        var r: zqlite.Rows = .{ .stmt = stmt };
         defer r.deinit();
         return collect(allocator, &r);
     }
@@ -190,7 +190,7 @@ pub const Store = struct {
             for (results.items) |item| freeStored(allocator, item);
             results.deinit(allocator);
         }
-        while (r.next()) |row| {
+        while (try r.next()) |row| {
             const encoded = try allocator.dupe(u8, row.blob(9));
             errdefer allocator.free(encoded);
             const sig = try allocator.dupe(u8, row.blob(8));

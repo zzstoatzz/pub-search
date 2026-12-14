@@ -1,8 +1,8 @@
 //! Adapter that exposes a `*Client` as a zug-shaped SQLite connection.
 //!
 //! `zug.sqlite.run` expects:
-//!   - `exec(sql: []const u8, args: anytype) !void`
-//!   - `rows(sql: []const u8, args: anytype) !Rows`  // .next() -> ?Row, .deinit()
+//!   - `execDynamic(sql: []const u8, args: anytype) !void`
+//!   - `rowsDynamic(sql: []const u8, args: anytype) !Rows`  // .next() -> !?Row, .deinit()
 //!   - row.text(i) []const u8 / row.int(i) i64
 //!
 //! zug binds two arg types in practice:
@@ -27,14 +27,14 @@ pub const MigrationConn = struct {
         return .{ .client = client };
     }
 
-    pub fn exec(self: *MigrationConn, sql: []const u8, args: anytype) !void {
+    pub fn execDynamic(self: *MigrationConn, sql: []const u8, args: anytype) !void {
         const names = comptime tupleFieldNames(@TypeOf(args));
         var buf: [names.len]Client.RuntimeValue = undefined;
         argsToRuntimeValues(args, buf[0..]);
         return self.client.execRuntime(sql, buf[0..]);
     }
 
-    pub fn rows(self: *MigrationConn, sql: []const u8, args: anytype) !Rows {
+    pub fn rowsDynamic(self: *MigrationConn, sql: []const u8, args: anytype) !Rows {
         const names = comptime tupleFieldNames(@TypeOf(args));
         var buf: [names.len]Client.RuntimeValue = undefined;
         argsToRuntimeValues(args, buf[0..]);
@@ -47,7 +47,7 @@ pub const MigrationConn = struct {
         result: Client.Result,
         index: usize = 0,
 
-        pub fn next(self: *Rows) ?Client.Row {
+        pub fn next(self: *Rows) !?Client.Row {
             if (self.index >= self.result.rows.len) return null;
             defer self.index += 1;
             return self.result.rows[self.index];
@@ -220,17 +220,17 @@ test "MigrationConn.Rows: iterates Hrana response shape" {
     // Don't deinit `rows` separately — `result` already owns the data and
     // `rows.deinit` would double-free.
 
-    const r1 = rows.next() orelse return error.MissingFirstRow;
+    const r1 = try rows.next() orelse return error.MissingFirstRow;
     try std.testing.expectEqualStrings("001_initial", r1.text(0));
     try std.testing.expectEqualStrings("deadbeef00000000", r1.text(1));
     try std.testing.expectEqual(@as(i64, 0), r1.int(2));
 
-    const r2 = rows.next() orelse return error.MissingSecondRow;
+    const r2 = try rows.next() orelse return error.MissingSecondRow;
     try std.testing.expectEqualStrings("002_add_email", r2.text(0));
     try std.testing.expectEqualStrings("cafef00d00000000", r2.text(1));
     try std.testing.expectEqual(@as(i64, 1), r2.int(2));
 
-    try std.testing.expect(rows.next() == null);
+    try std.testing.expect(try rows.next() == null);
 }
 
 test "MigrationConn.Rows: empty result" {
@@ -241,5 +241,5 @@ test "MigrationConn.Rows: empty result" {
     defer result.deinit();
 
     var rows: MigrationConn.Rows = .{ .result = result };
-    try std.testing.expect(rows.next() == null);
+    try std.testing.expect(try rows.next() == null);
 }

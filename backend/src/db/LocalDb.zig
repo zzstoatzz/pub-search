@@ -529,12 +529,10 @@ fn createSchema(self: *LocalDb) !void {
 }
 
 fn hasColumn(c: zqlite.Conn, table: []const u8, column: []const u8) bool {
-    var buf: [128]u8 = undefined;
-    const sql = std.fmt.bufPrint(&buf, "PRAGMA table_info({s})", .{table}) catch return false;
-    var rows = c.rows(sql, .{}) catch return false;
-    defer rows.deinit();
-    while (rows.next()) |row| {
-        if (std.mem.eql(u8, row.text(1), column)) return true;
+    const row = c.row("SELECT 1 FROM pragma_table_info(?) WHERE name = ?", .{ table, column }) catch return false;
+    if (row) |r| {
+        r.deinit();
+        return true;
     }
     return false;
 }
@@ -546,7 +544,7 @@ fn addColumnIfMissing(c: zqlite.Conn, table: []const u8, column: []const u8, dec
         std.debug.print("local db: ALTER format failed for {s}.{s}\n", .{ table, column });
         return;
     };
-    c.exec(sql, .{}) catch |err| {
+    c.execDynamic(sql, .{}) catch |err| {
         // Hit only on actual failures (lock contention, disk full) since
         // we pre-checked for duplicate-column. Worth knowing about.
         std.debug.print("local db: ALTER TABLE {s} ADD COLUMN {s} failed: {}\n", .{ table, column, err });
@@ -575,11 +573,9 @@ pub const Rows = struct {
     inner: zqlite.Rows,
     db: ?*LocalDb = null, // non-null => deinit must call endQuery() to balance beginQuery()
 
-    pub fn next(self: *Rows) ?Row {
-        if (self.inner.next()) |r| {
-            return .{ .stmt = r };
-        }
-        return null;
+    pub fn next(self: *Rows) !?Row {
+        const r = try self.inner.next() orelse return null;
+        return .{ .stmt = r };
     }
 
     pub fn deinit(self: *Rows) void {
@@ -589,10 +585,6 @@ pub const Rows = struct {
             d.endQuery();
             self.db = null;
         }
-    }
-
-    pub fn err(self: *Rows) ?anyerror {
-        return self.inner.err;
     }
 };
 
@@ -743,12 +735,12 @@ test "read pool: concurrent nested queries never deadlock and never leak" {
                 var outer = db_.query("SELECT x FROM t ORDER BY x", .{}) catch return;
                 defer outer.deinit();
                 var count: usize = 0;
-                while (outer.next()) |row| {
+                while (outer.next() catch return) |row| {
                     const x = row.int(0);
                     // nested query while `outer` is still open
                     var inner = db_.query("SELECT x FROM t WHERE x = ?", .{x}) catch return;
                     defer inner.deinit();
-                    if (inner.next()) |r2| {
+                    if (inner.next() catch return) |r2| {
                         if (r2.int(0) == x) count += 1;
                     }
                 }

@@ -42,14 +42,14 @@ fn snapshotFresh(created: i64, now: i64, enabled: bool, hours: ?[]const u8) bool
 fn snapshotTime(local: *db.LocalDb) !i64 {
     var rows = try local.query("SELECT value FROM sync_meta WHERE key = 'last_sync'", .{});
     defer rows.deinit();
-    const row = rows.next() orelse return error.MissingSnapshotTime;
+    const row = try rows.next() orelse return error.MissingSnapshotTime;
     return std.fmt.parseInt(i64, row.text(0), 10);
 }
 
 fn ftsWorks(local: *db.LocalDb) !bool {
     var rows = try local.query("SELECT rowid FROM documents_fts WHERE documents_fts MATCH 'leaflet' LIMIT 1", .{});
     defer rows.deinit();
-    return rows.next() != null;
+    return try rows.next() != null;
 }
 
 fn overlayReady() bool {
@@ -57,8 +57,8 @@ fn overlayReady() bool {
     const overlay = db.getOverlay() orelse return false;
     var rows = overlay.query("SELECT 1 FROM documents_overlay LIMIT 1", .{}) catch return false;
     defer rows.deinit();
-    _ = rows.next();
-    return rows.inner.err == null;
+    _ = rows.next() catch return false;
+    return true;
 }
 
 fn tursoAge(now: i64, succeeded: i64) ?i64 {

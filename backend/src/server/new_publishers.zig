@@ -206,7 +206,7 @@ fn compute(alloc: Allocator, local: *db.LocalDb) !Board {
     const now_us = blk: {
         var rows = try local.query("SELECT CAST(strftime('%s', 'now') AS INTEGER)", .{});
         defer rows.deinit();
-        const row = rows.next() orelse return error.NoClock;
+        const row = try rows.next() orelse return error.NoClock;
         break :blk row.int(0) * 1_000_000;
     };
     const cutoff_us = now_us - Window.quarter.days() * DAY_US;
@@ -217,7 +217,7 @@ fn compute(alloc: Allocator, local: *db.LocalDb) !Board {
         var rows = try local.query(SCAN_SQL, .{});
         defer rows.deinit();
         var group: Group = .{};
-        while (rows.next()) |row| {
+        while (try rows.next()) |row| {
             const uri = row.text(0);
             const parsed = pubkey.parse(uri) orelse continue;
             if (parsed.did.len > group.did_buf.len) continue;
@@ -231,7 +231,6 @@ fn compute(alloc: Allocator, local: *db.LocalDb) !Board {
                 null;
             group.add(uri, stamp);
         }
-        if (rows.err()) |e| return e;
         try group.finish(alloc, &authors, cutoff_us);
     }
 
@@ -245,7 +244,7 @@ fn compute(alloc: Allocator, local: *db.LocalDb) !Board {
                 \\FROM documents WHERE did = ?
             , .{a.did});
             defer rows.deinit();
-            const secs = if (rows.next()) |row| row.int(0) else 0;
+            const secs = if (try rows.next()) |row| row.int(0) else 0;
             if (secs <= 0) continue;
             a.first_us = @min(a.first_us, secs * 1_000_000);
             if (a.first_us < cutoff_us or a.first_us > ceiling_us) continue;
@@ -263,24 +262,22 @@ fn compute(alloc: Allocator, local: *db.LocalDb) !Board {
     {
         var rows = try local.query("SELECT document_uri, did FROM recommends", .{});
         defer rows.deinit();
-        while (rows.next()) |row| {
+        while (try rows.next()) |row| {
             const parsed = pubkey.parse(row.text(0)) orelse continue;
             const idx = by_did.get(parsed.did) orelse continue;
             if (try firstSighting(alloc, &seen, 'r', idx, row.text(1), parsed.did))
                 authors.items[idx].recommenders += 1;
         }
-        if (rows.err()) |e| return e;
     }
     {
         var rows = try local.query("SELECT publication_did, did FROM subscriptions WHERE publication_did IS NOT NULL", .{});
         defer rows.deinit();
-        while (rows.next()) |row| {
+        while (try rows.next()) |row| {
             const owner = row.text(0);
             const idx = by_did.get(owner) orelse continue;
             if (try firstSighting(alloc, &seen, 's', idx, row.text(1), owner))
                 authors.items[idx].subscribers += 1;
         }
-        if (rows.err()) |e| return e;
     }
 
     return .{ .authors = authors.items, .now_us = now_us };
@@ -340,7 +337,7 @@ fn samplesFor(alloc: Allocator, local: *db.LocalDb, author: Author) ![]const Sam
         if (out.items.len == MAX_SAMPLES) break;
         var rows = try local.query(SAMPLE_SQL, .{uri});
         defer rows.deinit();
-        const row = rows.next() orelse continue;
+        const row = try rows.next() orelse continue;
         const title = std.mem.trim(u8, row.text(0), " \t\r\n");
         if (title.len == 0) continue;
         const platform = row.text(2);
@@ -590,7 +587,7 @@ test "new publishers: who counts as new, how they rank, what is hidden" {
                 const created_days = d.created_days_ago orelse d.days_ago;
                 const sql = try std.fmt.allocPrintSentinel(alloc, "INSERT INTO documents (uri, did, rkey, title, created_at, publication_uri, platform, path, base_path, has_publication, is_bridgyfed, url_dead, content) " ++
                     "VALUES ('at://{s}/site.standard.document/{s}', '{s}', '{s}', '{s}', datetime('now', '-{d} days'), '', 'other', '', '', 0, 0, {d}, '')", .{ d.did, rkey, d.did, rkey, d.title, created_days, @intFromBool(d.dead) }, 0);
-                try w.exec(sql, .{});
+                try w.execDynamic(sql, .{});
             }
         }
 
@@ -599,7 +596,7 @@ test "new publishers: who counts as new, how they rank, what is hidden" {
         var rec: u32 = 0;
         var rows = try w.rows("SELECT uri, did FROM documents WHERE did IN ('did:plc:endorsed', 'did:plc:quarter', 'did:plc:selfie') ORDER BY uri", .{});
         var targets: std.ArrayList([2][]const u8) = .empty;
-        while (rows.next()) |row| try targets.append(alloc, .{ try alloc.dupe(u8, row.text(0)), try alloc.dupe(u8, row.text(1)) });
+        while (try rows.next()) |row| try targets.append(alloc, .{ try alloc.dupe(u8, row.text(0)), try alloc.dupe(u8, row.text(1)) });
         rows.deinit();
         for (targets.items) |target| {
             const fans: []const []const u8 = if (std.mem.eql(u8, target[1], "did:plc:endorsed"))
@@ -611,7 +608,7 @@ test "new publishers: who counts as new, how they rank, what is hidden" {
             for (fans) |fan| {
                 rec += 1;
                 const sql = try std.fmt.allocPrintSentinel(alloc, "INSERT INTO recommends VALUES ('at://{s}/site.standard.graph.recommend/r{d}', '{s}', 'r{d}', '{s}', '', '')", .{ fan, rec, fan, rec, target[0] }, 0);
-                try w.exec(sql, .{});
+                try w.execDynamic(sql, .{});
             }
         }
         try w.exec(
@@ -683,7 +680,7 @@ test "new publishers: who counts as new, how they rank, what is hidden" {
     {
         var plan = try ldb.query("EXPLAIN QUERY PLAN " ++ SCAN_SQL, .{});
         defer plan.deinit();
-        const detail = plan.next().?.text(3);
+        const detail = (try plan.next()).?.text(3);
         try t.expect(std.mem.indexOf(u8, detail, "COVERING INDEX") != null);
     }
 }

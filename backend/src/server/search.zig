@@ -631,7 +631,7 @@ fn isBridgyFed(uri: []const u8) bool {
         var orows = o.query("SELECT is_bridgyfed, deleted FROM documents_overlay WHERE uri = ?", .{uri}) catch null;
         if (orows) |*r| {
             defer r.deinit();
-            if (r.next()) |row| return row.int(0) != 0 or row.int(1) != 0;
+            if (r.next() catch null) |row| return row.int(0) != 0 or row.int(1) != 0;
         }
     }
     const local = db.getLocalDb() orelse return false;
@@ -640,7 +640,7 @@ fn isBridgyFed(uri: []const u8) bool {
         .{uri},
     ) catch return false;
     defer rows.deinit();
-    if (rows.next()) |row| {
+    if (rows.next() catch null) |row| {
         return row.int(0) != 0;
     }
     return false;
@@ -1291,7 +1291,7 @@ fn fetchOverlaySlice(alloc: Allocator, comptime sql: []const u8, args: anytype) 
     blk: {
         var rows = o.query(sql, args) catch break :blk;
         defer rows.deinit();
-        while (rows.next()) |row| {
+        while (rows.next() catch break :blk) |row| {
             const doc = dupeDocFromOverlayRow(alloc, row) catch break :blk;
             slice.hits.append(alloc, .{ .doc = doc, .score = row.float(DOC_MERGE_SCORE_COL) }) catch break :blk;
             slice.suppress.put(doc.uri, {}) catch break :blk;
@@ -1300,7 +1300,7 @@ fn fetchOverlaySlice(alloc: Allocator, comptime sql: []const u8, args: anytype) 
     blk: {
         var rows = o.query("SELECT uri FROM documents_overlay WHERE deleted = 1", .{}) catch break :blk;
         defer rows.deinit();
-        while (rows.next()) |row| {
+        while (rows.next() catch break :blk) |row| {
             const uri = alloc.dupe(u8, row.text(0)) catch break :blk;
             slice.suppress.put(uri, {}) catch break :blk;
         }
@@ -1363,7 +1363,7 @@ fn searchLocalTag(alloc: Allocator, local: *db.LocalDb, query: []const u8, tag: 
         });
     };
     defer rows.deinit();
-    while (rows.next()) |row| {
+    while (try rows.next()) |row| {
         if (result_count >= options.max_results) break;
         try ov.emitUpTo(row.float(DOC_MERGE_SCORE_COL), alloc, &jw, &seen_uris, &seen_authors, &result_count, options);
         if (result_count >= options.max_results) break;
@@ -1434,7 +1434,7 @@ fn searchLocal(alloc: Allocator, local: *db.LocalDb, query: []const u8, tag_filt
             try local.query(LOCAL_DOCS_FTS_PLATFORM_SQL, .{ fts_query, platform, author_val, author_val, since_val, since_val, candidate_limit, candidate_limit });
         defer rows.deinit();
 
-        while (rows.next()) |row| {
+        while (try rows.next()) |row| {
             if (result_count >= options.max_results) break;
             try ov.emitUpTo(row.float(DOC_MERGE_SCORE_COL), alloc, &jw, &seen_uris, &seen_authors, &result_count, options);
             if (result_count >= options.max_results) break;
@@ -1474,7 +1474,7 @@ fn searchLocal(alloc: Allocator, local: *db.LocalDb, query: []const u8, tag_filt
             ), .{ fts_query, platform, author_val, author_val, since_val, since_val, candidate_limit });
         defer bp_rows.deinit();
 
-        while (bp_rows.next()) |row| {
+        while (try bp_rows.next()) |row| {
             if (result_count >= options.max_results) break;
             var doc = Doc.fromLocalRow(row);
             doc.snippet = snippetFromContent(alloc, doc.snippet, query);
@@ -1509,7 +1509,7 @@ fn searchLocal(alloc: Allocator, local: *db.LocalDb, query: []const u8, tag_filt
             const iter_span = logfire.span("search.iterate.docs_fts", .{});
             defer iter_span.end();
             var doc_count: u32 = 0;
-            while (rows.next()) |row| {
+            while (try rows.next()) |row| {
                 if (result_count >= options.max_results) break;
                 try ov.emitUpTo(row.float(DOC_MERGE_SCORE_COL), alloc, &jw, &seen_uris, &seen_authors, &result_count, options);
                 if (result_count >= options.max_results) break;
@@ -1556,7 +1556,7 @@ fn searchLocal(alloc: Allocator, local: *db.LocalDb, query: []const u8, tag_filt
             const iter_span = logfire.span("search.iterate.base_path", .{});
             defer iter_span.end();
             var bp_count: u32 = 0;
-            while (bp_rows.next()) |row| {
+            while (try bp_rows.next()) |row| {
                 if (result_count >= options.max_results) break;
                 var doc = Doc.fromLocalRow(row);
                 doc.snippet = snippetFromContent(alloc, doc.snippet, query);
@@ -1600,7 +1600,7 @@ fn searchLocal(alloc: Allocator, local: *db.LocalDb, query: []const u8, tag_filt
             const iter_span = logfire.span("search.iterate.pubs_fts", .{});
             defer iter_span.end();
             var pub_count: u32 = 0;
-            while (pub_rows.next()) |row| {
+            while (try pub_rows.next()) |row| {
                 if (result_count >= options.max_results) break;
                 const pub_result = Pub.fromLocalRow(row);
                 if (author_filter) |af| {
@@ -2181,7 +2181,7 @@ fn fetchFtsSnippets(alloc: Allocator, query: []const u8, uris: []const []const u
     for (uris) |uri| {
         var rows = local.query("SELECT substr(content, 1, 8000) FROM documents WHERE uri = ?", .{uri}) catch continue;
         defer rows.deinit();
-        if (rows.next()) |row| {
+        if (rows.next() catch continue) |row| {
             const snip = snippetFromContent(alloc, row.text(0), query);
             if (snip.len > 0) snippets.put(uri, snip) catch {};
         }
@@ -2208,7 +2208,7 @@ fn fetchLocalExtras(alloc: Allocator, uris: []const []const u8) LocalExtras {
             ) catch null;
             if (orows) |*r| {
                 defer r.deinit();
-                if (r.next()) |row| {
+                if (r.next() catch null) |row| {
                     const preview = row.text(0);
                     if (preview.len > 0) {
                         if (alloc.dupe(u8, preview)) |d| snippets.put(uri, d) catch {} else |_| {}
@@ -2233,7 +2233,7 @@ fn fetchLocalExtras(alloc: Allocator, uris: []const []const u8) LocalExtras {
             .{uri},
         ) catch continue;
         defer rows.deinit();
-        if (rows.next()) |row| {
+        if (rows.next() catch continue) |row| {
             const preview = row.text(0);
             if (preview.len > 0) {
                 const duped = alloc.dupe(u8, preview) catch continue;
@@ -2784,13 +2784,13 @@ test "local tag browse: recommend-lifted ranking, correct order at corpus scale"
             var sql_buf: [512]u8 = undefined;
             const ins = try std.mem.printSentinel(&sql_buf, "INSERT INTO documents (uri, did, rkey, title, content, created_at, platform, base_path, has_publication, path, cover_image) " ++
                 "VALUES ('at://probe/{s}', 'did:plc:probe{s}', 'rk{s}', 'probe {s}', '', datetime('now', '-{d} days'), 'other', '', 0, '', '')", .{ probe[0], probe[0], probe[0], probe[0], probe[1] }, 0);
-            try w.exec(ins, .{});
+            try w.execDynamic(ins, .{});
             try w.exec("INSERT INTO document_tags VALUES ('at://probe/" ++ probe[0] ++ "', 'photography')", .{});
             var r: usize = 0;
             while (r < probe[2]) : (r += 1) {
                 var rec_buf: [256]u8 = undefined;
                 const rec = try std.mem.printSentinel(&rec_buf, "INSERT INTO recommends VALUES ('at://rec/{s}/{d}', 'did:plc:fan{d}', 'rr{d}', 'at://probe/{s}', '', '')", .{ probe[0], r, r, r, probe[0] }, 0);
-                try w.exec(rec, .{});
+                try w.execDynamic(rec, .{});
             }
         }
     }
@@ -2867,7 +2867,7 @@ test "local tag browse: recommend-lifted ranking, correct order at corpus scale"
             "probe", "photography", "", "", "", "", "", "", @as(usize, 50),
         });
         defer plan.deinit();
-        while (plan.next()) |prow| {
+        while (try plan.next()) |prow| {
             const detail = prow.text(3);
             if (std.mem.startsWith(u8, detail, "SCAN") or std.mem.startsWith(u8, detail, "SEARCH")) {
                 try std.testing.expect(std.mem.indexOf(u8, detail, "VIRTUAL TABLE") != null);
@@ -2953,7 +2953,7 @@ test "keyword doc search: candidate pass probes documents by rowid, never a scan
         var saw_rowid_probe = false;
         var saw_outer_probe = false;
         var fts_scans: usize = 0;
-        while (plan.next()) |prow| {
+        while (try plan.next()) |prow| {
             const detail = prow.text(3);
             if (std.mem.indexOf(u8, detail, "SEARCH d2 USING INTEGER PRIMARY KEY (rowid=?)") != null) saw_rowid_probe = true;
             if (std.mem.indexOf(u8, detail, "SEARCH d USING INTEGER PRIMARY KEY (rowid=?)") != null) saw_outer_probe = true;
@@ -2977,7 +2977,7 @@ test "keyword doc search: candidate pass probes documents by rowid, never a scan
         defer plan.deinit();
         var saw_rowid_probe = false;
         var fts_scans: usize = 0;
-        while (plan.next()) |prow| {
+        while (try plan.next()) |prow| {
             const detail = prow.text(3);
             if (std.mem.indexOf(u8, detail, "SEARCH d2 USING INTEGER PRIMARY KEY (rowid=?)") != null) saw_rowid_probe = true;
             if (std.mem.indexOf(u8, detail, "SCAN documents_fts") != null) fts_scans += 1;
@@ -2997,7 +2997,7 @@ test "keyword doc search: candidate pass probes documents by rowid, never a scan
         var saw_inner_probe = false;
         var saw_outer_probe = false;
         var fts_scans: usize = 0;
-        while (plan.next()) |prow| {
+        while (try plan.next()) |prow| {
             const detail = prow.text(3);
             if (std.mem.indexOf(u8, detail, "SEARCH d2 USING INTEGER PRIMARY KEY (rowid=?)") != null) saw_inner_probe = true;
             if (std.mem.indexOf(u8, detail, "SEARCH d USING INTEGER PRIMARY KEY (rowid=?)") != null) saw_outer_probe = true;
@@ -3021,7 +3021,7 @@ test "keyword doc search: candidate pass probes documents by rowid, never a scan
         var saw_did_index = false;
         var saw_rowid_probe = false;
         var fts_scans: usize = 0;
-        while (plan.next()) |prow| {
+        while (try plan.next()) |prow| {
             const detail = prow.text(3);
             if (std.mem.indexOf(u8, detail, "USING COVERING INDEX idx_documents_did (did=?)") != null) saw_did_index = true;
             if (std.mem.indexOf(u8, detail, "SEARCH d2 USING INTEGER PRIMARY KEY (rowid=?)") != null) saw_rowid_probe = true;
@@ -3048,7 +3048,7 @@ test "keyword doc search: candidate pass probes documents by rowid, never a scan
         var saw_did_index = false;
         var saw_materialize = false;
         var fts_scans: usize = 0;
-        while (plan.next()) |prow| {
+        while (try plan.next()) |prow| {
             const detail = prow.text(3);
             if (std.mem.indexOf(u8, detail, "SEARCH d USING INDEX idx_documents_did (did=?)") != null) saw_did_index = true;
             if (std.mem.indexOf(u8, detail, "MATERIALIZE m") != null) saw_materialize = true;
@@ -3424,11 +3424,10 @@ test "author browse: hidden publications do not consume the candidate window" {
 
                 var visible: usize = 0;
                 var hidden: usize = 0;
-                while (rows.next()) |row| {
+                while (try rows.next()) |row| {
                     const uri = row.text(comptime docCol("uri"));
                     if (std.mem.startsWith(u8, uri, "at://visible/")) visible += 1 else hidden += 1;
                 }
-                if (rows.err) |err| return err;
 
                 if (comptime std.mem.eql(u8, include, "0")) {
                     try std.testing.expectEqual(@as(usize, 29), visible);

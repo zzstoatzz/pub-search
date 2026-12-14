@@ -95,7 +95,7 @@ fn fetchLocal(alloc: Allocator, local: *db.LocalDb, scope: Scope) ![]const u8 {
     {
         var check = try local.query("SELECT COUNT(*) FROM subscriptions", .{});
         defer check.deinit();
-        const row = check.next() orelse return error.NoLocalSubscriptions;
+        const row = try check.next() orelse return error.NoLocalSubscriptions;
         if (row.int(0) == 0) return error.NoLocalSubscriptions;
     }
 
@@ -113,13 +113,12 @@ fn fetchLocal(alloc: Allocator, local: *db.LocalDb, scope: Scope) ![]const u8 {
 
     var jw: json.Stringify = .{ .writer = &output.writer };
     try jw.beginArray();
-    while (rows.next()) |row| {
+    while (try rows.next()) |row| {
         try jw.write(JsonRow{
             .did = row.text(0),
             .subscribedAt = row.text(1),
         });
     }
-    if (rows.err()) |e| return e;
     try jw.endArray();
     return try output.toOwnedSlice();
 }

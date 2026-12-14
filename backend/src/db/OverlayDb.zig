@@ -417,9 +417,9 @@ pub const Rows = struct {
     db: ?*OverlayDb = null,
     pool_idx: usize = 0,
 
-    pub fn next(self: *Rows) ?Row {
-        if (self.inner.next()) |r| return .{ .stmt = r };
-        return null;
+    pub fn next(self: *Rows) !?Row {
+        const r = try self.inner.next() orelse return null;
+        return .{ .stmt = r };
     }
     pub fn deinit(self: *Rows) void {
         self.inner.deinit();
@@ -427,9 +427,6 @@ pub const Rows = struct {
             d.releaseRead(self.pool_idx);
             self.db = null;
         }
-    }
-    pub fn err(self: *Rows) ?anyerror {
-        return self.inner.err;
     }
 };
 
@@ -480,7 +477,7 @@ fn testDoc(uri: []const u8, title: []const u8, content: []const u8) DocRow {
 fn countRows(o: *OverlayDb, comptime sql: []const u8) !i64 {
     var rows = try o.query(sql, .{});
     defer rows.deinit();
-    if (rows.next()) |r| return r.int(0);
+    if (try rows.next()) |r| return r.int(0);
     return error.NoRow;
 }
 
@@ -565,7 +562,7 @@ test "overlay compact drops rows at-or-below the watermark, keeps newer" {
 
     var rows = try o.query("SELECT value FROM overlay_meta WHERE key = 'compacted_watermark'", .{});
     defer rows.deinit();
-    const r = rows.next() orelse return error.NoRow;
+    const r = try rows.next() orelse return error.NoRow;
     try testing.expectEqualStrings("2026-06-01T00:00:00", r.text(0));
 }
 

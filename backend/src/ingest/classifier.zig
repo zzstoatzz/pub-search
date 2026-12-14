@@ -215,7 +215,10 @@ pub fn bootstrap(io: Io) void {
             return;
         };
         defer rows.deinit();
-        while (rows.next()) |row| {
+        while (rows.next() catch |err| {
+            logfire.err("classifier: bootstrap scan failed: {s}", .{@errorName(err)});
+            return;
+        }) |row| {
             entries.append(a, .{
                 .uri = a.dupe(u8, row.text(0)) catch continue,
                 .did = a.dupe(u8, row.text(1)) catch continue,
@@ -252,17 +255,24 @@ fn rebuildUniqueAggregation(conn: zqlite.Conn) void {
 
     const Entry = struct { uri: []const u8, did: []const u8, title: []const u8, len: usize, day: i64 };
     var entries: std.ArrayList(Entry) = .empty;
-    var rows = local.query("SELECT uri, did, title, LENGTH(content), created_at FROM documents", .{}) catch return;
-    while (rows.next()) |row| {
-        entries.append(a, .{
-            .uri = a.dupe(u8, row.text(0)) catch continue,
-            .did = a.dupe(u8, row.text(1)) catch continue,
-            .title = a.dupe(u8, row.text(2)) catch continue,
-            .len = @intCast(@max(row.int(3), 0)),
-            .day = epochDay(row.text(4)),
-        }) catch continue;
+    {
+        var rows = local.query("SELECT uri, did, title, LENGTH(content), created_at FROM documents", .{}) catch return;
+        defer rows.deinit();
+        // a partial scan must not reach resetForRescore below: it would drop
+        // the aggregates of every document the scan never got to
+        while (rows.next() catch |err| {
+            logfire.err("classifier: rebuild scan failed: {s}", .{@errorName(err)});
+            return;
+        }) |row| {
+            entries.append(a, .{
+                .uri = a.dupe(u8, row.text(0)) catch continue,
+                .did = a.dupe(u8, row.text(1)) catch continue,
+                .title = a.dupe(u8, row.text(2)) catch continue,
+                .len = @intCast(@max(row.int(3), 0)),
+                .day = epochDay(row.text(4)),
+            }) catch continue;
+        }
     }
-    rows.deinit();
 
     const kept = resetForRescore(conn);
     for (entries.items) |entry| observeLen(entry.uri, entry.did, entry.title, entry.len, entry.day);
@@ -427,7 +437,7 @@ fn authorSite(allocator: Allocator, did: []const u8) ?[]const u8 {
     if (!local.isReady()) return null;
     var rows = local.query("SELECT base_path FROM documents WHERE did = ? AND base_path != '' LIMIT 1", .{did}) catch return null;
     defer rows.deinit();
-    if (rows.next()) |row| {
+    if (rows.next() catch null) |row| {
         const bp = row.text(0);
         if (bp.len > 0) return allocator.dupe(u8, bp) catch null;
     }
@@ -493,7 +503,7 @@ pub fn writeSummaryJson(allocator: Allocator) ![]u8 {
     {
         var r = try conn.rows("SELECT state, COUNT(*) FROM author_stats GROUP BY state", .{});
         defer r.deinit();
-        while (r.next()) |row| {
+        while (try r.next()) |row| {
             const s = row.int(0);
             if (s >= 0 and s < 5) counts[@intCast(s)] = row.int(1);
         }
@@ -516,7 +526,7 @@ pub fn writeSummaryJson(allocator: Allocator) ![]u8 {
         \\LIMIT 500
     , .{});
     defer r.deinit();
-    while (r.next()) |row| {
+    while (try r.next()) |row| {
         var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
         defer arena.deinit();
         const stats = Stats{
@@ -1227,7 +1237,7 @@ fn hasCuration(did: []const u8) bool {
         \\    OR EXISTS(SELECT 1 FROM subscriptions s JOIN publications p ON s.publication_uri = p.uri WHERE p.did = ?)
     , .{ did, did }) catch return false;
     defer rows.deinit();
-    if (rows.next()) |row| return row.int(0) != 0;
+    if (rows.next() catch null) |row| return row.int(0) != 0;
     return false;
 }
 
@@ -1654,7 +1664,7 @@ test "review samples current documents with bounded, phased evidence" {
         var titles: usize = 0;
         var excerpts: usize = 0;
         var count: usize = 0;
-        while (rows.next()) |row| {
+        while (try rows.next()) |row| {
             count += 1;
             try std.testing.expectEqual(@as(i64, 100), row.int(0));
             const idx = try std.fmt.parseInt(usize, row.text(3), 10);
@@ -1676,7 +1686,7 @@ test "review samples current documents with bounded, phased evidence" {
     try conn.execNoArgs("DELETE FROM documents WHERE did = 'did:fresh'");
     var missing = try conn.rows(VOTE_MATERIAL_SQL, .{ "did:fresh", 0, 0 });
     defer missing.deinit();
-    try std.testing.expect(missing.next() == null);
+    try std.testing.expect(try missing.next() == null);
     try conn.execNoArgs("INSERT INTO documents VALUES ('one', 'did:fresh', 'one', 'one', '스케치', '2026-10-16')");
     for (0..VOTES) |vote| {
         const row = (try conn.row(VOTE_MATERIAL_SQL, .{ "did:fresh", vote, vote })).?;

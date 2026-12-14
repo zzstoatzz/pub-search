@@ -139,7 +139,7 @@ const SnapshotKey = struct {
 fn snapshotKey(local: *db.LocalDb) ?SnapshotKey {
     var rows = local.query("SELECT value FROM sync_meta WHERE key = 'last_sync'", .{}) catch return null;
     defer rows.deinit();
-    const row = rows.next() orelse return null;
+    const row = (rows.next() catch return null) orelse return null;
     const v = row.text(0);
     if (v.len == 0 or v.len > 64) return null;
     var k: SnapshotKey = .{};
@@ -576,11 +576,11 @@ fn precomputed(alloc: Allocator, local: *db.LocalDb, key: []const u8) !?[]const 
         // check first so an older snapshot doesn't log a failed query
         var t = local.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'snapshot_aggregates'", .{}) catch return null;
         defer t.deinit();
-        if (t.next() == null) return null;
+        if (try t.next() == null) return null;
     }
     var rows = local.query("SELECT body FROM snapshot_aggregates WHERE key = ?", .{key}) catch return null;
     defer rows.deinit();
-    const row = rows.next() orelse return null;
+    const row = try rows.next() orelse return null;
     return try alloc.dupe(u8, row.text(0));
 }
 
@@ -616,7 +616,7 @@ fn computeLocalPart(alloc: Allocator, local: *db.LocalDb) !LocalPart {
 
     var counts_rows = try local.query(LocalCountsQuery.positional, .{});
     defer counts_rows.deinit();
-    const counts_row = counts_rows.next() orelse return error.NoStats;
+    const counts_row = try counts_rows.next() orelse return error.NoStats;
     const counts = LocalCountsQuery.fromRow(counts_row, LocalCountsRow);
     const documents = counts.docs;
     const publications = counts.pubs;
@@ -660,7 +660,7 @@ fn formatTagsJsonLocal(alloc: Allocator, rows: *db.LocalDb.Rows) ![]const u8 {
     errdefer output.deinit();
     var jw: json.Stringify = .{ .writer = &output.writer };
     try jw.beginArray();
-    while (rows.next()) |row| {
+    while (try rows.next()) |row| {
         const r = TagsQuery.fromRow(row, TagsRow);
         try jw.write(TagJson{ .tag = r.tag, .count = r.count });
     }
@@ -673,7 +673,7 @@ fn formatTimelineJsonLocal(alloc: Allocator, rows: *db.LocalDb.Rows) ![]const u8
     errdefer output.deinit();
     var jw: json.Stringify = .{ .writer = &output.writer };
     try jw.beginArray();
-    while (rows.next()) |row| {
+    while (try rows.next()) |row| {
         const r = TimelineQueryRef.fromRow(row, TimelineRow);
         try jw.write(TimelineJson{ .date = r.date, .count = r.count, .bridgyfed = r.bridgyfed });
     }
@@ -686,7 +686,7 @@ fn formatPubsJsonLocal(alloc: Allocator, rows: *db.LocalDb.Rows) ![]const u8 {
     errdefer output.deinit();
     var jw: json.Stringify = .{ .writer = &output.writer };
     try jw.beginArray();
-    while (rows.next()) |row| {
+    while (try rows.next()) |row| {
         const r = TopPubsQuery.fromRow(row, TopPubsRow);
         try jw.write(PubJson{ .name = r.name, .basePath = r.base_path, .count = r.doc_count });
     }
@@ -699,7 +699,7 @@ fn formatPlatformsJsonLocal(alloc: Allocator, rows: *db.LocalDb.Rows) ![]const u
     errdefer output.deinit();
     var jw: json.Stringify = .{ .writer = &output.writer };
     try jw.beginArray();
-    while (rows.next()) |row| {
+    while (try rows.next()) |row| {
         const r = PlatformsQuery.fromRow(row, PlatformsRow);
         try jw.write(PlatformJson{ .platform = r.platform, .count = r.count });
     }
@@ -886,7 +886,7 @@ fn writeTimelinePoints(jw: *json.Stringify, local_opt: ?*db.LocalDb, comptime sq
             var rows = rows_const;
             defer rows.deinit();
             try jw.beginArray();
-            while (rows.next()) |row| {
+            while (try rows.next()) |row| {
                 const r = TimelineQueryRef.fromRow(row, TimelineRow);
                 try jw.write(TimelineJson{ .date = r.date, .count = r.count, .bridgyfed = r.bridgyfed });
             }

@@ -515,7 +515,7 @@ fn fetchTopAuthorCascadeLocal(alloc: Allocator, local: *db.LocalDb, window: Wind
     {
         var check = try local.query("SELECT COUNT(*) FROM recommends", .{});
         defer check.deinit();
-        const row = check.next() orelse return error.NoLocalRecommends;
+        const row = try check.next() orelse return error.NoLocalRecommends;
         if (row.int(0) == 0) return error.NoLocalRecommends;
     }
 
@@ -527,7 +527,7 @@ fn fetchTopAuthorCascadeLocal(alloc: Allocator, local: *db.LocalDb, window: Wind
 
     var jw: json.Stringify = .{ .writer = &output.writer };
     try jw.beginArray();
-    while (rows.next()) |row| {
+    while (try rows.next()) |row| {
         const has_publication = row.int(8) != 0;
         const doc_type: []const u8 = if (has_publication) "article" else "looseleaf";
         const platform = row.text(6);
@@ -551,7 +551,6 @@ fn fetchTopAuthorCascadeLocal(alloc: Allocator, local: *db.LocalDb, window: Wind
             .totalCount = row.int(11),
         });
     }
-    if (rows.err()) |e| return e;
     try jw.endArray();
     return try output.toOwnedSlice();
 }

@@ -75,7 +75,7 @@ fn getStatsLocal(local: *db.LocalDb) !Stats {
         \\  (SELECT COUNT(*) FROM documents WHERE embedded_at IS NOT NULL) as embeddings
     , .{});
     defer rows.deinit();
-    const row = rows.next() orelse return error.NoRows;
+    const row = try rows.next() orelse return error.NoRows;
 
     // use cached stats from stats_buffer if available (searches, errors, etc.)
     const cached = stats_buffer.getCachedStats();

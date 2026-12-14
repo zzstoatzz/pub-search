@@ -166,7 +166,10 @@ pub fn seedFromLocal() void {
         return;
     };
     defer rows.deinit();
-    while (rows.next()) |row| {
+    while (rows.next() catch |err| {
+        logfire.warn("visibility: local seed scan failed: {s}", .{@errorName(err)});
+        return;
+    }) |row| {
         entries.append(a, .{
             .uri = a.dupe(u8, row.text(0)) catch continue,
             .did = a.dupe(u8, row.text(1)) catch continue,

@@ -542,7 +542,7 @@ fn warmHotSet(io: Io, path: []const u8) void {
 fn warmQuery(conn: zqlite.Conn, comptime sql: []const u8, total: *u64, budget: u64) void {
     var rows = conn.rows(sql, .{}) catch return; // table absent in this snapshot
     defer rows.deinit();
-    while (rows.next()) |row| {
+    while (rows.next() catch return) |row| {
         inline for (0..comptime columnCount(sql)) |i| total.* += row.blob(i).len;
         if (total.* >= budget) return;
     }

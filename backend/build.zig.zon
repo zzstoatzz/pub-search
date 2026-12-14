@@ -17,16 +17,16 @@
             .hash = "zat-0.6.0-alpha.3-5PuC7knODAA5k6O9uVehwqDLQqwFufPmZQu3974opa_0",
         },
         .zqlite = .{
-            .url = "https://tangled.org/zzstoatzz.io/zqlite.zig/archive/f095cf2589640e9722ca8aee0daead2928a7dcac.tar.gz",
-            .hash = "zqlite-0.0.1-RWLaY-k8nADr-cpp3VIySOX2zAUPxlU3qF1kQ2T3zG23",
+            .url = "https://tangled.org/zzstoatzz.io/zqlite.zig/archive/v0.1.1.tar.gz",
+            .hash = "zqlite-0.1.1-RWLaY02hnAAw5KknBJDE-wGw_yFg_sEE0X-Zt-eDTVd5",
         },
         .logfire = .{
             .url = "https://tangled.org/zzstoatzz.io/logfire-zig/archive/6501065cd8102203e20b0060eab4c64929f97870.tar.gz",
             .hash = "logfire_zig-0.3.2-x2yDLrfUAADZ4JHvkP92-0sV-ILBtiRx4_D37Wx-4ODE",
         },
         .zug = .{
-            .url = "https://tangled.org/zzstoatzz.io/zug/archive/3ecbffd27a0ebebc26e56a124b4d36a8d003c7dd.tar.gz",
-            .hash = "zug-0.1.2-alpha.0-h4vXbSewAADWsV2FBFfKVjl6o3pCh20umu-wDLaDPVsj",
+            .url = "https://tangled.org/zzstoatzz.io/zug/archive/370742c1e7c45a8c5d8fde2837c4464f49b1cc4e.tar.gz",
+            .hash = "zug-0.3.0-alpha.0-h4vXbXW3AAAz_HF8dLtZY_YpvbqdfzsUqXAhrENlU2Vh",
         },
         .poolio = .{
             .url = "https://tangled.org/zzstoatzz.io/poolio/archive/ed65c24a3b8a6eb7b2070314c8cf04cb96ec300b.tar.gz",

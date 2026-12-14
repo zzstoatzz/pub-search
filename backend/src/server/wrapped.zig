@@ -135,7 +135,7 @@ pub fn fetch(alloc: Allocator, did: []const u8) ![]const u8 {
             \\FROM documents WHERE did = ?
         , .{did});
         defer rows.deinit();
-        if (rows.next()) |row| {
+        if (try rows.next()) |row| {
             author_total = row.int(0);
             author_first = try alloc.dupe(u8, row.text(1));
             author_last = try alloc.dupe(u8, row.text(2));
@@ -144,7 +144,6 @@ pub fn fetch(alloc: Allocator, did: []const u8) ![]const u8 {
             author_total_words = row.int(5);
             author_longest_words = row.int(6);
         }
-        if (rows.err()) |e| return e;
     }
 
     var platforms: std.ArrayList(PlatformCount) = .empty;
@@ -155,13 +154,12 @@ pub fn fetch(alloc: Allocator, did: []const u8) ![]const u8 {
             \\GROUP BY 1 ORDER BY 2 DESC, 1
         , .{did});
         defer rows.deinit();
-        while (rows.next()) |row| {
+        while (try rows.next()) |row| {
             try platforms.append(alloc, .{
                 .platform = try alloc.dupe(u8, row.text(0)),
                 .count = row.int(1),
             });
         }
-        if (rows.err()) |e| return e;
     }
 
     var author_tags: std.ArrayList(TagCount) = .empty;
@@ -174,13 +172,12 @@ pub fn fetch(alloc: Allocator, did: []const u8) ![]const u8 {
             \\LIMIT 12
         , .{did});
         defer rows.deinit();
-        while (rows.next()) |row| {
+        while (try rows.next()) |row| {
             try author_tags.append(alloc, .{
                 .tag = try alloc.dupe(u8, row.text(0)),
                 .count = row.int(1),
             });
         }
-        if (rows.err()) |e| return e;
     }
 
     var months: std.ArrayList(MonthCount) = .empty;
@@ -192,13 +189,12 @@ pub fn fetch(alloc: Allocator, did: []const u8) ![]const u8 {
             \\LIMIT 60
         , .{did});
         defer rows.deinit();
-        while (rows.next()) |row| {
+        while (try rows.next()) |row| {
             try months.append(alloc, .{
                 .month = try alloc.dupe(u8, row.text(0)),
                 .count = row.int(1),
             });
         }
-        if (rows.err()) |e| return e;
     }
 
     // ---- publisher lens -------------------------------------------------
@@ -213,11 +209,10 @@ pub fn fetch(alloc: Allocator, did: []const u8) ![]const u8 {
             \\WHERE p.did = ?
         , .{did});
         defer rows.deinit();
-        if (rows.next()) |row| {
+        if (try rows.next()) |row| {
             pub_count = row.int(0);
             total_subs = row.int(1);
         }
-        if (rows.err()) |e| return e;
     }
 
     var owner_rank: ?i64 = null;
@@ -233,8 +228,7 @@ pub fn fetch(alloc: Allocator, did: []const u8) ![]const u8 {
                 \\)
             , .{});
             defer rows.deinit();
-            if (rows.next()) |row| total_owners = row.int(0);
-            if (rows.err()) |e| return e;
+            if (try rows.next()) |row| total_owners = row.int(0);
         }
         if (total_subs > 0) {
             var rows = try local.query(
@@ -252,8 +246,7 @@ pub fn fetch(alloc: Allocator, did: []const u8) ![]const u8 {
                 \\)
             , .{did});
             defer rows.deinit();
-            if (rows.next()) |row| owner_rank = row.int(0);
-            if (rows.err()) |e| return e;
+            if (try rows.next()) |row| owner_rank = row.int(0);
         }
     }
 
@@ -270,7 +263,7 @@ pub fn fetch(alloc: Allocator, did: []const u8) ![]const u8 {
             \\LIMIT 1
         , .{did});
         defer rows.deinit();
-        if (rows.next()) |row| {
+        if (try rows.next()) |row| {
             top_pub = .{
                 .uri = try alloc.dupe(u8, row.text(0)),
                 .name = try alloc.dupe(u8, row.text(1)),
@@ -278,7 +271,6 @@ pub fn fetch(alloc: Allocator, did: []const u8) ![]const u8 {
                 .subscribers = row.int(3),
             };
         }
-        if (rows.err()) |e| return e;
     }
 
     var pub_hosts: std.ArrayList([]const u8) = .empty;
@@ -289,10 +281,9 @@ pub fn fetch(alloc: Allocator, did: []const u8) ![]const u8 {
             \\ORDER BY base_path LIMIT 32
         , .{did});
         defer rows.deinit();
-        while (rows.next()) |row| {
+        while (try rows.next()) |row| {
             try pub_hosts.append(alloc, try alloc.dupe(u8, row.text(0)));
         }
-        if (rows.err()) |e| return e;
     }
 
     // ---- curator lens ---------------------------------------------------
@@ -308,13 +299,12 @@ pub fn fetch(alloc: Allocator, did: []const u8) ![]const u8 {
             \\FROM recommends WHERE did = ?
         , .{did});
         defer rows.deinit();
-        if (rows.next()) |row| {
+        if (try rows.next()) |row| {
             total_recommends = row.int(0);
             unique_docs = row.int(1);
             cur_first = try alloc.dupe(u8, row.text(2));
             cur_last = try alloc.dupe(u8, row.text(3));
         }
-        if (rows.err()) |e| return e;
     }
 
     var cur_rank: ?i64 = null;
@@ -322,8 +312,7 @@ pub fn fetch(alloc: Allocator, did: []const u8) ![]const u8 {
     {
         var rows = try local.query("SELECT COUNT(DISTINCT did) FROM recommends", .{});
         defer rows.deinit();
-        if (rows.next()) |row| total_curators = row.int(0);
-        if (rows.err()) |e| return e;
+        if (try rows.next()) |row| total_curators = row.int(0);
     }
     if (total_recommends > 0) {
         var rows = try local.query(
@@ -333,8 +322,7 @@ pub fn fetch(alloc: Allocator, did: []const u8) ![]const u8 {
             \\WHERE t.rc > (SELECT COUNT(DISTINCT uri) FROM recommends WHERE did = ?)
         , .{did});
         defer rows.deinit();
-        if (rows.next()) |row| cur_rank = row.int(0);
-        if (rows.err()) |e| return e;
+        if (try rows.next()) |row| cur_rank = row.int(0);
     }
 
     // ---- reader lens ----------------------------------------------------
@@ -354,11 +342,10 @@ pub fn fetch(alloc: Allocator, did: []const u8) ![]const u8 {
             \\WHERE s.did = ?
         , .{did});
         defer rows.deinit();
-        if (rows.next()) |row| {
+        if (try rows.next()) |row| {
             sub_count = row.int(0);
             read_first = try alloc.dupe(u8, row.text(1));
         }
-        if (rows.err()) |e| return e;
     }
 
     var follows: std.ArrayList(Follow) = .empty;
@@ -373,7 +360,7 @@ pub fn fetch(alloc: Allocator, did: []const u8) ![]const u8 {
             \\LIMIT 12
         , .{did});
         defer rows.deinit();
-        while (rows.next()) |row| {
+        while (try rows.next()) |row| {
             try follows.append(alloc, .{
                 .uri = try alloc.dupe(u8, row.text(0)),
                 .ownerDid = try alloc.dupe(u8, row.text(1)),
@@ -381,7 +368,6 @@ pub fn fetch(alloc: Allocator, did: []const u8) ![]const u8 {
                 .basePath = try alloc.dupe(u8, row.text(3)),
             });
         }
-        if (rows.err()) |e| return e;
     }
 
     // ---- serialize ------------------------------------------------------

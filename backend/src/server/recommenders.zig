@@ -64,7 +64,7 @@ fn fetchLocal(alloc: Allocator, local: *db.LocalDb, document_uri: []const u8) ![
     {
         var check = try local.query("SELECT COUNT(*) FROM recommends", .{});
         defer check.deinit();
-        const row = check.next() orelse return error.NoLocalRecommends;
+        const row = try check.next() orelse return error.NoLocalRecommends;
         if (row.int(0) == 0) return error.NoLocalRecommends;
     }
 
@@ -76,13 +76,12 @@ fn fetchLocal(alloc: Allocator, local: *db.LocalDb, document_uri: []const u8) ![
 
     var jw: json.Stringify = .{ .writer = &output.writer };
     try jw.beginArray();
-    while (rows.next()) |row| {
+    while (try rows.next()) |row| {
         try jw.write(JsonRow{
             .did = row.text(0),
             .recommendedAt = row.text(1),
         });
     }
-    if (rows.err()) |e| return e;
     try jw.endArray();
     return try output.toOwnedSlice();
 }

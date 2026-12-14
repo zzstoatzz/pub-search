@@ -71,7 +71,7 @@ pub fn fetch(alloc: Allocator, uris: []const []const u8, include_undiscoverable:
         };
         defer rows.deinit();
 
-        const row = rows.next() orelse {
+        const row = try rows.next() orelse {
             try missing.append(alloc, uri);
             continue;
         };
@@ -130,7 +130,7 @@ pub fn fetch(alloc: Allocator, uris: []const []const u8, include_undiscoverable:
         var tag_rows = local.query("SELECT tag FROM document_tags WHERE document_uri = ?", .{uri}) catch null;
         if (tag_rows) |*tr| {
             defer tr.deinit();
-            while (tr.next()) |tag_row| try jw.write(tag_row.text(0));
+            while (try tr.next()) |tag_row| try jw.write(tag_row.text(0));
         }
         try jw.endArray();
 

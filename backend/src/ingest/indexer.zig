@@ -843,7 +843,7 @@ test "DocWriteBatch: stale-uri cleanup, FTS, and tags replay correctly against s
     // rowid subquery would find nothing and the stale FTS row would
     // survive — the assertions below catch that reordering.
     for (stmts) |stmt| {
-        const prepared = try conn.prepare(stmt.sql);
+        const prepared = try conn.prepareDynamic(stmt.sql);
         defer prepared.deinit();
         for (stmt.args, 0..) |arg, i| try prepared.bindValue(arg, i);
         try prepared.stepToCompletion();
