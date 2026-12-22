@@ -241,14 +241,7 @@ pub fn run(allocator: Allocator, io: Io) !void {
         const solo = try zqlite.open(path_z.ptr, zqlite.OpenFlags.ReadWrite);
         defer solo.close();
 
-        // compact to a single file: checkpoint WAL, drop to DELETE journal,
-        // VACUUM, then back to WAL (serving re-asserts WAL at open anyway)
-        try solo.exec("PRAGMA wal_checkpoint(TRUNCATE)", .{});
-        try solo.exec("PRAGMA journal_mode=DELETE", .{});
-        try LocalDb.compactSnapshot(solo);
-        try LocalDb.buildSearchRank(solo);
-        try solo.exec("PRAGMA journal_mode=WAL", .{});
-        try solo.exec("PRAGMA wal_checkpoint(TRUNCATE)", .{});
+        try compactFile(solo);
 
         // gate 3: page-structure integrity on the final file
         const row = try solo.row("PRAGMA quick_check", .{});
@@ -370,4 +363,41 @@ fn sha256File(allocator: Allocator, io: Io, path: []const u8, out_hex: *[64]u8) 
     const hex = std.fmt.bytesToHex(digest, .lower);
     @memcpy(out_hex, &hex);
     return total;
+}
+
+fn compactFile(solo: zqlite.Conn) !void {
+    // An unqualified checkpoint also visits the temporary tag database and can return SQLITE_LOCKED.
+    try solo.exec("PRAGMA main.wal_checkpoint(TRUNCATE)", .{});
+    try solo.exec("PRAGMA journal_mode=DELETE", .{});
+    try LocalDb.compactSnapshot(solo);
+    try LocalDb.buildSearchRank(solo);
+    try solo.exec("PRAGMA journal_mode=WAL", .{});
+    try solo.exec("PRAGMA main.wal_checkpoint(TRUNCATE)", .{});
+}
+
+test "compact a file through the final checkpoint after using temporary tag storage" {
+    var path_buf: [96]u8 = undefined;
+    const path = try std.fmt.bufPrintSentinel(&path_buf, "/tmp/pub-compact-{d}.db", .{std.c.getpid()}, 0);
+    defer {
+        var aux: [110]u8 = undefined;
+        inline for (.{ "", "-wal", "-shm", "-journal" }) |suffix| {
+            const file = std.fmt.bufPrintSentinel(&aux, "{s}{s}", .{ path, suffix }, 0) catch unreachable;
+            _ = std.c.unlink(file.ptr);
+        }
+    }
+    {
+        const c = try zqlite.open(path.ptr, zqlite.OpenFlags.Create | zqlite.OpenFlags.ReadWrite);
+        defer c.close();
+        try c.exec("PRAGMA journal_mode=WAL", .{});
+        try c.exec("CREATE TABLE documents(uri TEXT PRIMARY KEY, created_at TEXT, platform TEXT, is_bridgyfed INTEGER, url_dead INTEGER, publication_uri TEXT)", .{});
+        try c.exec("CREATE TABLE document_tags(document_uri TEXT, tag TEXT)", .{});
+        try c.exec("INSERT INTO documents(uri) VALUES ('u')", .{});
+        try c.exec("INSERT INTO document_tags VALUES ('u','webtiles')", .{});
+        try compactFile(c);
+    }
+    const reader = try zqlite.open(path.ptr, zqlite.OpenFlags.ReadOnly);
+    defer reader.close();
+    const row = (try reader.row("SELECT tag FROM document_tags JOIN search_rank ON document_uri=uri", .{})).?;
+    defer row.deinit();
+    try std.testing.expectEqualStrings("webtiles", row.text(0));
 }
