@@ -59,20 +59,23 @@ class JudgeEvalTest(unittest.TestCase):
         self.assertNotIn("private-test-marker", str(caught.exception))
 
     def test_local_endpoint_and_strict_boolean_verdict(self):
-        responses = iter([
-            '{"machine": false, "reason": "original writing"}',
-            '{"machine": "false", "reason": "wrong type"}',
-            '{"machine": null}',
-            '{"machine": true} later {"machine": false, "reason": "final"}',
-            None,
-        ])
+        responses = [
+            {"message": {"content": '{"machine": false, "reason": "original writing"}'}, "finish_reason": "stop"},
+            {"message": {"content": '{"machine": "false", "reason": "wrong type"}'}},
+            {"message": {"content": '{"machine": null}'}},
+            {"message": {"content": '{"machine": true} later {"machine": false, "reason": "final"}'}},
+            {"message": {"content": None}},
+            {"message": {"content": '{"machine": true}'}, "finish_reason": "length"},
+            {"message": None},
+        ]
+        choices = iter(responses)
         auth = []
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
                 auth.append(self.headers.get("Authorization"))
                 self.rfile.read(int(self.headers["Content-Length"]))
-                body = json.dumps({"choices": [{"message": {"content": next(responses)}}]}).encode()
+                body = json.dumps({"choices": [next(choices)]}).encode()
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
@@ -93,13 +96,14 @@ class JudgeEvalTest(unittest.TestCase):
         async def run():
             settings = judge.Settings(_env_file=None, turso_url="unused", turso_token="unused", cocore_api_key="must-not-be-forwarded")
             async with httpx.AsyncClient() as client:
-                return [await judge.ask(client, settings, "local", "sample") for _ in range(5)]
+                return [await judge.ask(client, settings, "local", "sample") for _ in responses]
 
         try:
             results = asyncio.run(run())
-            self.assertEqual([result[0] for result in results], [False, None, None, False, None])
+            self.assertEqual([result[0] for result in results], [False, None, None, False, None, None, None])
             self.assertEqual(results[3][1], "final")
-            self.assertEqual(auth, [None] * 5)
+            self.assertEqual(results[5][1], "incomplete: length")
+            self.assertEqual(auth, [None] * len(responses))
         finally:
             if previous is None:
                 os.environ.pop("JUDGE_API_KEY")

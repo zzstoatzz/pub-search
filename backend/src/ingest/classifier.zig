@@ -1153,10 +1153,19 @@ fn replyText(a: Allocator, parsed: json.Value) ?[]const u8 {
     if (parsed != .object) return null;
     if (parsed.object.get("choices")) |choices| {
         if (choices != .array or choices.array.items.len == 0) return null;
-        const msg = choices.array.items[0].object.get("message") orelse return null;
+        const choice = choices.array.items[0];
+        if (choice != .object) return null;
+        if (choice.object.get("finish_reason")) |reason| {
+            if (reason != .string or !std.mem.eql(u8, reason.string, "stop")) return null;
+        }
+        const msg = choice.object.get("message") orelse return null;
+        if (msg != .object) return null;
         const content = msg.object.get("content") orelse return null;
         if (content != .string or content.string.len == 0) return null;
         return content.string;
+    }
+    if (parsed.object.get("stop_reason")) |reason| {
+        if (reason != .string or !std.mem.eql(u8, reason.string, "end_turn")) return null;
     }
     const content = parsed.object.get("content") orelse return null;
     if (content != .array) return null;
@@ -1392,6 +1401,19 @@ test "parseVerdict: clear verdicts decide + carry reason, empty/garbled retries"
     try std.testing.expect(mv.machine);
     try std.testing.expectEqualStrings("one per recall", mv.reason);
     try std.testing.expect(parseVerdict(a, "{\"content\":[],\"stop_reason\":\"end_turn\"}") == null); // → retry
+}
+
+test "a draft verdict in a stopped or malformed response cannot cast a vote" {
+    const a = std.testing.allocator;
+    const clipped =
+        \\{"choices":[{"finish_reason":"length","message":{"content":"{\"machine\": true}"}}]}
+    ;
+    const exhausted =
+        \\{"stop_reason":"max_tokens","content":[{"type":"text","text":"{\"machine\": false}"}]}
+    ;
+    for ([_][]const u8{ clipped, exhausted, "{\"choices\":[null]}", "{\"choices\":[{\"message\":null}]}" }) |response| {
+        try std.testing.expect(parseVerdict(a, response) == null);
+    }
 }
 
 test "parseVerdict: reasoning-model thought stream — LAST verdict wins, reason from final object" {

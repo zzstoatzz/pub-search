@@ -203,6 +203,8 @@ async def _ask(client, st, model: str, material: str, usage: dict | None = None)
         if usage is not None:
             usage.update(input_tokens=message.usage.input_tokens, output_tokens=message.usage.output_tokens,
                          stop_reason=message.stop_reason)
+        if message.stop_reason != "end_turn":
+            return None, f"incomplete: {message.stop_reason}"
     else:
         body = {"model": model, "messages": [{"role": "user", "content": prompt}]}
         # openai's newer models reject `max_tokens` (it is `max_completion_tokens`,
@@ -223,9 +225,14 @@ async def _ask(client, st, model: str, material: str, usage: dict | None = None)
         if r.status_code != 200:
             return None, f"http {r.status_code}"
         response = r.json()
-        content = (response.get("choices") or [{}])[0].get("message", {}).get("content", "")
+        choice = (response.get("choices") or [None])[0]
+        if not isinstance(choice, dict) or not isinstance(choice.get("message"), dict):
+            return None, "missing message"
+        content = choice["message"].get("content")
         if usage is not None:
             usage.update(response.get("usage") or {})
+        if choice.get("finish_reason", "stop") != "stop":
+            return None, f"incomplete: {choice['finish_reason']}"
     # the verdict is the LAST json object with a "machine" key — reasoning models
     # emit a thought stream (with stray braces) before it
     if not isinstance(content, str):
