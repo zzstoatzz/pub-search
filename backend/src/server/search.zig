@@ -1157,23 +1157,30 @@ const LOCAL_TAG_BROWSE_SQL =
 // the tag's documents. The tag restriction is an IN subquery, NOT a join —
 // a join let SQLite drive from the tag index and probe FTS per row, which
 // took ~8s on the real corpus (2026-08-04). The FTS index must drive.
-const LOCAL_TAG_FTS_SQL = withLocalDocRecencyOrder(
-    \\SELECT d.uri, d.did, d.title,
-    \\  snippet(documents_fts, 2, '', '', '...', 32) as snippet,
-    \\  d.created_at, d.rkey, d.base_path, d.has_publication,
-    \\  d.platform, COALESCE(d.path, '') as path,
-    \\  COALESCE(d.cover_image, '') as cover_image,
-    \\  COALESCE(p.name, '') as publication_name,
-    \\  rank + COALESCE((julianday('now') - julianday(NULLIF(d.created_at, ''))) / 30.0, 120.0) AS merge_score
-    \\FROM documents_fts f
-    \\JOIN documents d ON d.rowid = f.rowid
-    \\LEFT JOIN publications p ON d.publication_uri = p.uri
-    \\WHERE documents_fts MATCH ?
-    \\AND d.uri IN (SELECT document_uri FROM document_tags WHERE tag = ?)
-    \\AND (? = '' OR d.platform = ?) AND (? = '' OR d.did = ?)
-    \\AND (? = '' OR d.created_at >= ?)
-    \\AND (d.is_bridgyfed IS NULL OR d.is_bridgyfed = 0) AND (d.url_dead IS NULL OR d.url_dead = 0)
-);
+fn localTagFtsSql(comptime compact: bool) []const u8 {
+    // Unary + keeps FTS5 from turning IN into one MATCH probe per tagged row.
+    const restriction = if (compact)
+        " AND +f.rowid IN (SELECT doc_id FROM document_tag_ids WHERE tag = ?) "
+    else
+        " AND d.uri IN (SELECT document_uri FROM document_tags WHERE tag = ?) ";
+    return withLocalDocRecencyOrder(
+        \\SELECT d.uri, d.did, d.title,
+        \\  snippet(documents_fts, 2, '', '', '...', 32) as snippet,
+        \\  d.created_at, d.rkey, d.base_path, d.has_publication,
+        \\  d.platform, COALESCE(d.path, '') as path,
+        \\  COALESCE(d.cover_image, '') as cover_image,
+        \\  COALESCE(p.name, '') as publication_name,
+        \\  rank + COALESCE((julianday('now') - julianday(NULLIF(d.created_at, ''))) / 30.0, 120.0) AS merge_score
+        \\FROM documents_fts f
+        \\JOIN documents d ON d.rowid = f.rowid
+        \\LEFT JOIN publications p ON d.publication_uri = p.uri
+        \\WHERE documents_fts MATCH ?
+    ++ restriction ++
+        \\AND (? = '' OR d.platform = ?) AND (? = '' OR d.did = ?)
+        \\AND (? = '' OR d.created_at >= ?)
+        \\AND (d.is_bridgyfed IS NULL OR d.is_bridgyfed = 0) AND (d.url_dead IS NULL OR d.url_dead = 0)
+    );
+}
 
 // ---------------------------------------------------------------------------
 // Live-overlay merge (docs/scaling-plan.md, typeahead's snapshot+overlay
@@ -1387,11 +1394,15 @@ fn searchLocalTag(alloc: Allocator, local: *db.LocalDb, query: []const u8, tag: 
         })
     else blk: {
         const fts_query = try buildFtsQuery(alloc, query);
-        break :blk try local.query(LOCAL_TAG_FTS_SQL, .{
+        const args = .{
             fts_query,       tag,        platform_val, platform_val,
             author_val,      author_val, since_val,    since_val,
             candidate_limit,
-        });
+        };
+        break :blk if (local.has_tag_ids)
+            try local.query(localTagFtsSql(true), args)
+        else
+            try local.query(localTagFtsSql(false), args);
     };
     defer rows.deinit();
     while (try rows.next()) |row| {
@@ -2846,22 +2857,44 @@ test "local tag browse: recommend-lifted ranking, correct order at corpus scale"
     const fc = std.mem.indexOf(u8, fts_out, "at://probe/C").?;
     try std.testing.expect(fb < fd and fd < fa and fa < fc);
 
-    // regression: the FTS index must DRIVE the tag-filtered text query. A
-    // plain join let SQLite drive from the tag index and probe FTS per row —
-    // ~8s on the real corpus (2026-08-04). The first SCAN in the plan must
-    // be the FTS table, never document_tags.
     {
-        var plan = try ldb.query("EXPLAIN QUERY PLAN " ++ LOCAL_TAG_FTS_SQL, .{
+        const w = try zqlite.open(zpath.ptr, zqlite.OpenFlags.ReadWrite);
+        defer w.close();
+        try db.LocalDb.compactSnapshot(w);
+    }
+    ldb.has_tag_ids = true;
+    const compact_out = try searchLocal(arena.allocator(), &ldb, "probe", "photography", null, null, null, .{ .include_undiscoverable = true });
+    try std.testing.expectEqualStrings(fts_out, compact_out);
+    const restricted = try searchLocal(arena.allocator(), &ldb, "title", "photography", null, null, null, .{ .include_undiscoverable = true });
+    try std.testing.expect(std.mem.indexOf(u8, restricted, "at://doc/") != null);
+    const no_tag = try searchLocal(arena.allocator(), &ldb, "probe", "missing", null, null, null, .{ .include_undiscoverable = true });
+    try std.testing.expect(std.mem.indexOf(u8, no_tag, "at://probe/") == null);
+
+    inline for (.{ false, true }) |compact| {
+        var plan = try ldb.query("EXPLAIN QUERY PLAN " ++ localTagFtsSql(compact), .{
             "probe", "photography", "", "", "", "", "", "", @as(usize, 50),
         });
         defer plan.deinit();
+        var saw_fts = false;
+        var saw_tags = false;
+        var saw_docs = false;
         while (try plan.next()) |prow| {
             const detail = prow.text(3);
-            if (std.mem.startsWith(u8, detail, "SCAN") or std.mem.startsWith(u8, detail, "SEARCH")) {
-                try std.testing.expect(std.mem.indexOf(u8, detail, "VIRTUAL TABLE") != null);
-                break;
+            if (std.mem.indexOf(u8, detail, "VIRTUAL TABLE") != null) {
+                try std.testing.expect(std.mem.indexOf(u8, detail, "=") == null);
+                saw_fts = true;
+            }
+            if (std.mem.indexOf(u8, detail, "idx_document_tags_tag") != null) {
+                try std.testing.expect(saw_fts);
+                saw_tags = true;
+            }
+            if (std.mem.startsWith(u8, detail, "SEARCH d ")) {
+                try std.testing.expect(saw_fts);
+                if (compact) try std.testing.expect(saw_tags);
+                saw_docs = true;
             }
         }
+        try std.testing.expect(saw_fts and saw_tags and saw_docs);
     }
 }
 
