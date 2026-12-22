@@ -2168,8 +2168,6 @@ const LocalExtras = struct {
     paths: std.StringHashMap([]const u8),
 };
 
-/// Fetch content previews, cover images, and publication names from local SQLite for a list of URIs.
-/// Gracefully returns empty maps if local db is unavailable.
 /// Match-context snippets for specific docs via rowid-constrained MATCH —
 /// FTS5 plans `MATCH ? AND rowid = ?` as a posting-list seek (idxStr "=M"),
 /// not a scan, so each probe is sub-millisecond. Docs absent from the FTS
@@ -2190,73 +2188,57 @@ fn fetchFtsSnippets(alloc: Allocator, query: []const u8, uris: []const []const u
 }
 
 fn fetchLocalExtras(alloc: Allocator, uris: []const []const u8) LocalExtras {
-    var snippets = std.StringHashMap([]const u8).init(alloc);
-    var cover_images = std.StringHashMap([]const u8).init(alloc);
-    var pub_names = std.StringHashMap([]const u8).init(alloc);
-    var platforms = std.StringHashMap([]const u8).init(alloc);
-    var base_paths = std.StringHashMap([]const u8).init(alloc);
-    var paths = std.StringHashMap([]const u8).init(alloc);
-    const empty: LocalExtras = .{ .snippets = snippets, .cover_images = cover_images, .pub_names = pub_names, .platforms = platforms, .base_paths = base_paths, .paths = paths };
-    const local = db.getLocalDb() orelse return empty;
-    for (uris) |uri| {
-        // overlay first: docs newer than the snapshot hydrate from the overlay
-        // (otherwise semantic mode shows stale/empty fields for fresh docs)
-        if (db.getOverlay()) |o| {
-            var orows = o.query(
-                "SELECT substr(content, 1, 200), COALESCE(cover_image, ''), COALESCE(publication_name, ''), platform, COALESCE(base_path, ''), COALESCE(path, '') FROM documents_overlay WHERE uri = ? AND deleted = 0",
-                .{uri},
-            ) catch null;
-            if (orows) |*r| {
-                defer r.deinit();
-                if (r.next() catch null) |row| {
-                    const preview = row.text(0);
-                    if (preview.len > 0) {
-                        if (alloc.dupe(u8, preview)) |d| snippets.put(uri, d) catch {} else |_| {}
-                    }
-                    const cover = row.text(1);
-                    if (cover.len > 0) {
-                        if (alloc.dupe(u8, cover)) |d| cover_images.put(uri, d) catch {} else |_| {}
-                    }
-                    const pub_name = row.text(2);
-                    if (pub_name.len > 0) {
-                        if (alloc.dupe(u8, pub_name)) |d| pub_names.put(uri, d) catch {} else |_| {}
-                    }
-                    if (alloc.dupe(u8, row.text(3))) |p| platforms.put(uri, p) catch {} else |_| {}
-                    if (alloc.dupe(u8, row.text(4))) |b| base_paths.put(uri, b) catch {} else |_| {}
-                    if (alloc.dupe(u8, row.text(5))) |pa| paths.put(uri, pa) catch {} else |_| {}
-                    continue;
-                }
-            }
-        }
-        var rows = local.query(
-            "SELECT substr(content, 1, 200), COALESCE(cover_image, ''), COALESCE((SELECT name FROM publications WHERE uri = documents.publication_uri), ''), platform, COALESCE(base_path, ''), COALESCE(path, '') FROM documents WHERE uri = ?",
-            .{uri},
-        ) catch continue;
-        defer rows.deinit();
-        if (rows.next() catch continue) |row| {
-            const preview = row.text(0);
-            if (preview.len > 0) {
-                const duped = alloc.dupe(u8, preview) catch continue;
-                snippets.put(uri, duped) catch continue;
-            }
-            const cover = row.text(1);
-            if (cover.len > 0) {
-                const duped = alloc.dupe(u8, cover) catch continue;
-                cover_images.put(uri, duped) catch continue;
-            }
-            const pub_name = row.text(2);
-            if (pub_name.len > 0) {
-                const duped = alloc.dupe(u8, pub_name) catch continue;
-                pub_names.put(uri, duped) catch continue;
-            }
-            // authoritative URL fields — platform always present; dupe so they
-            // outlive the row (rows.deinit frees the backing memory).
-            if (alloc.dupe(u8, row.text(3))) |p| platforms.put(uri, p) catch {} else |_| {}
-            if (alloc.dupe(u8, row.text(4))) |b| base_paths.put(uri, b) catch {} else |_| {}
-            if (alloc.dupe(u8, row.text(5))) |pa| paths.put(uri, pa) catch {} else |_| {}
+    return fetchExtrasFrom(alloc, db.getLocalDb(), db.getOverlay(), uris);
+}
+
+// Keep the bounded URI list on the outside of each join. json_each.key indexes the caller-owned slice.
+const OVERLAY_EXTRAS_SQL =
+    \\SELECT ids.key, substr(d.content, 1, 200), COALESCE(d.cover_image, ''), COALESCE(d.publication_name, ''),
+    \\       d.platform, COALESCE(d.base_path, ''), COALESCE(d.path, '')
+    \\FROM json_each(?) ids CROSS JOIN documents_overlay d
+    \\WHERE d.uri = ids.value AND d.deleted = 0
+;
+
+const SNAPSHOT_EXTRAS_SQL =
+    \\SELECT ids.key, substr(d.content, 1, 200), COALESCE(d.cover_image, ''), COALESCE(p.name, ''),
+    \\       d.platform, COALESCE(d.base_path, ''), COALESCE(d.path, '')
+    \\FROM json_each(?) ids CROSS JOIN documents d
+    \\LEFT JOIN publications p ON p.uri = d.publication_uri
+    \\WHERE d.uri = ids.value
+;
+
+fn readExtras(alloc: Allocator, extras: *LocalExtras, source: anytype, comptime sql: []const u8, uris: []const []const u8) !void {
+    if (uris.len == 0) return;
+    const ids = try json.Stringify.valueAlloc(alloc, uris, .{});
+    defer alloc.free(ids);
+    var rows = try source.query(sql, .{ids});
+    defer rows.deinit();
+    while (try rows.next()) |row| {
+        const uri = uris[@intCast(row.int(0))];
+        inline for (.{ "snippets", "cover_images", "pub_names", "platforms", "base_paths", "paths" }, 1..) |field, col| {
+            const value = row.text(col);
+            if (col >= 4 or value.len > 0) try @field(extras, field).put(uri, try alloc.dupe(u8, value));
         }
     }
-    return .{ .snippets = snippets, .cover_images = cover_images, .pub_names = pub_names, .platforms = platforms, .base_paths = base_paths, .paths = paths };
+}
+
+fn fetchExtrasFrom(alloc: Allocator, replica: ?*db.LocalDb, overlay: ?*db.OverlayDb, uris: []const []const u8) LocalExtras {
+    var extras: LocalExtras = undefined;
+    inline for (@typeInfo(LocalExtras).@"struct".field_names) |field| @field(extras, field) = .init(alloc);
+    const local = replica orelse return extras;
+    var missing: std.ArrayList([]const u8) = .empty;
+    defer missing.deinit(alloc);
+    if (overlay) |o| {
+        readExtras(alloc, &extras, o, OVERLAY_EXTRAS_SQL, uris) catch |err| logfire.warn("overlay extras: {}", .{err});
+        if (extras.platforms.count() > 0) {
+            for (uris) |uri| {
+                if (!extras.platforms.contains(uri)) missing.append(alloc, uri) catch return extras;
+            }
+        }
+    }
+    const remaining = if (extras.platforms.count() == 0) uris else missing.items;
+    readExtras(alloc, &extras, local, SNAPSHOT_EXTRAS_SQL, remaining) catch |err| logfire.warn("snapshot extras: {}", .{err});
+    return extras;
 }
 
 // --- JSON helpers (for hybrid search parsing) ---
@@ -3183,6 +3165,23 @@ test "overlay merge: fresh docs appear, overlay wins on uri, tombstones suppress
 
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
+    const extras = fetchExtrasFrom(arena.allocator(), &ldb, &ov, &.{
+        "at://doc/fresh", "at://doc/missing", "at://doc/old", "at://doc/shadowed",
+    });
+    try std.testing.expectEqualStrings("revised overlay body", extras.snippets.get("at://doc/shadowed").?);
+    try std.testing.expectEqualStrings("old atproto writing", extras.snippets.get("at://doc/old").?);
+    try std.testing.expectEqualStrings("just written about atproto", extras.snippets.get("at://doc/fresh").?);
+    try std.testing.expect(!extras.platforms.contains("at://doc/missing"));
+    try std.testing.expectEqualStrings("", extras.paths.get("at://doc/shadowed").?);
+    inline for (.{ &ov, &ldb }, .{ OVERLAY_EXTRAS_SQL, SNAPSHOT_EXTRAS_SQL }) |source, sql| {
+        var plan = try source.query("EXPLAIN QUERY PLAN " ++ sql, .{"[]"});
+        defer plan.deinit();
+        var indexed = false;
+        while (try plan.next()) |row| {
+            if (std.mem.indexOf(u8, row.text(3), "SEARCH d USING INDEX") != null) indexed = true;
+        }
+        try std.testing.expect(indexed);
+    }
 
     // overlay ON: fresh appears, shadowed serves the overlay version, gone is suppressed
     const merged = try searchLocal(arena.allocator(), &ldb, "atproto", null, null, null, null, .{
