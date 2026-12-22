@@ -4,7 +4,7 @@ dynamic = ["version"]
 description = "MCP server for searching ATProto publishing platforms (Leaflet, pckt, and more)"
 readme = "README.md"
 authors = [{ name = "zzstoatzz", email = "thrast36@gmail.com" }]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "MIT"
 
 keywords = ["pub-search", "mcp", "atproto", "publications", "search", "fastmcp", "leaflet", "pckt"]
@@ -14,22 +14,13 @@ classifiers = [
     "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
 ]
 
 dependencies = [
-    "fastmcp==4.0.0a1",
-    # the next three are transitive pre-release pins of fastmcp made explicit:
-    # uv's default pre-release strategy only accepts a pre-release the user
-    # requested directly, so as purely transitive pins they fail the
-    # fastmcp.app builder's `uv pip install` (pdsx used to make the resolution
-    # work by accident until it was removed, 2026-08-05)
-    "fastmcp-slim[client]==4.0.0a1",
-    "mcp-types==2.0.0b2",
-    "mcp==2.0.0b2",
+    "fastmcp==4.2.9",
     "httpx>=0.28",
 ]
 
@@ -77,13 +68,6 @@ extend-select = ["B", "C4", "I", "PIE", "RUF", "SIM", "UP"]
 
 [tool.ruff.lint.per-file-ignores]
 "__init__.py" = ["F401", "I001"]
-
-[tool.uv]
-constraint-dependencies = [
-    "fastmcp-slim==4.0.0a1",
-    "mcp==2.0.0b2",
-    "mcp-types==2.0.0b2",
-]
 
 [tool.ty.analysis]
 respect-type-ignore-comments = false
