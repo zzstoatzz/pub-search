@@ -245,7 +245,7 @@ pub fn run(allocator: Allocator, io: Io) !void {
         // VACUUM, then back to WAL (serving re-asserts WAL at open anyway)
         try solo.exec("PRAGMA wal_checkpoint(TRUNCATE)", .{});
         try solo.exec("PRAGMA journal_mode=DELETE", .{});
-        try solo.exec("VACUUM", .{});
+        try LocalDb.compactSnapshot(solo);
         try LocalDb.buildSearchRank(solo);
         try solo.exec("PRAGMA journal_mode=WAL", .{});
         try solo.exec("PRAGMA wal_checkpoint(TRUNCATE)", .{});

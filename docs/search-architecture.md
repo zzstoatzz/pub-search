@@ -29,6 +29,13 @@ the server checks for the table once per opened snapshot. older v5 files use
 and its index share the existing warmup budget with FTS. the tradeoff is a
 larger snapshot and potentially less room for FTS segment data in that budget.
 
+the offline builder also replaces repeated document URIs in tag pairs with
+integer document IDs. it keeps the original pairs in a temporary table until
+after VACUUM, resolves the final rowids, and refuses a count mismatch. the
+`document_tags` view preserves URI reads. `/tags` and dashboard counts group
+the compact table directly to avoid looking up a document for every tag.
+the live overlay and Turso keep their existing formats.
+
 the keyword plan test compares both paths on fresh SQLite connections with
 mmap disabled. its cache misses measure pages requested from the OS, which
 may already have them in memory. after adoption, compare the durations of

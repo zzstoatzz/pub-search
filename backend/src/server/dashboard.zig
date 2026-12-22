@@ -337,13 +337,17 @@ const PLATFORMS_SQL =
     \\ORDER BY count DESC
 ;
 
-pub const TAGS_SQL =
-    \\SELECT tag, COUNT(*) as count
-    \\FROM document_tags
-    \\GROUP BY tag
-    \\ORDER BY count DESC
-    \\LIMIT 100
-;
+pub const TAGS_SQL = tagsSql("document_tags");
+
+fn tagsSql(comptime source: []const u8) []const u8 {
+    return "SELECT tag, COUNT(*) as count FROM " ++ source ++ " GROUP BY tag ORDER BY count DESC LIMIT 100";
+}
+
+// Counting through the URI view would look up a document for every tag.
+pub fn localTags(local: *db.LocalDb) !db.LocalDb.Rows {
+    if (local.has_tag_ids) return local.query(tagsSql("document_tag_ids"), .{});
+    return local.query(TAGS_SQL, .{});
+}
 
 // default timeline range for /api/dashboard (kept for back-compat)
 const DEFAULT_TIMELINE_RANGE: TimelineRange = .d30;
@@ -629,7 +633,7 @@ fn computeLocalPart(alloc: Allocator, local: *db.LocalDb) !LocalPart {
     const platforms_json = try formatPlatformsJsonLocal(alloc, &platforms_rows);
 
     // tags query
-    var tags_rows = try local.query(TAGS_SQL, .{});
+    var tags_rows = try localTags(local);
     defer tags_rows.deinit();
     const tags_json = try formatTagsJsonLocal(alloc, &tags_rows);
 

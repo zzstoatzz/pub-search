@@ -587,7 +587,7 @@ fn getTagsLocal(alloc: Allocator, local: *db.LocalDb) ![]const u8 {
     var output: std.Io.Writer.Allocating = .init(alloc);
     errdefer output.deinit();
 
-    var rows = try local.query(dashboard.TAGS_SQL, .{});
+    var rows = try dashboard.localTags(local);
     defer rows.deinit();
 
     var jw: json.Stringify = .{ .writer = &output.writer };

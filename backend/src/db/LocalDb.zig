@@ -32,6 +32,7 @@ threadlocal var tl_depth: usize = 0;
 
 conn: ?zqlite.Conn = null,
 has_search_rank: bool = false,
+has_tag_ids: bool = false,
 read_conn: ?zqlite.Conn = null, // legacy single read conn (kept as pool[0] alias)
 // READ POOL — one connection per thread, reference-counted.
 //
@@ -252,6 +253,34 @@ pub fn hasSearchRank(c: zqlite.Conn) !bool {
     return true;
 }
 
+// Only the offline builder does this. Resolve rowids after VACUUM, alongside search_rank.
+pub fn compactSnapshot(c: zqlite.Conn) !void {
+    try c.exec("CREATE TEMP TABLE original_tags AS SELECT document_uri, tag FROM document_tags", .{});
+    try c.exec("DROP TABLE document_tags", .{});
+    try c.exec("VACUUM", .{});
+    try c.exec(
+        \\CREATE TABLE document_tag_ids (
+        \\  doc_id INTEGER NOT NULL, tag TEXT NOT NULL, PRIMARY KEY (doc_id, tag)
+        \\) WITHOUT ROWID
+    , .{});
+    try c.exec(
+        \\INSERT INTO document_tag_ids
+        \\SELECT d.rowid, t.tag FROM original_tags t JOIN documents d ON d.uri = t.document_uri
+        \\ORDER BY d.rowid, t.tag
+    , .{});
+    try c.exec("CREATE INDEX idx_document_tags_tag ON document_tag_ids(tag)", .{});
+    try c.exec(
+        \\CREATE VIEW document_tags AS
+        \\SELECT d.uri AS document_uri, t.tag FROM document_tag_ids t JOIN documents d ON d.rowid = t.doc_id
+    , .{});
+    {
+        const row = try c.row("SELECT (SELECT count(*) FROM original_tags) = (SELECT count(*) FROM document_tag_ids)", .{}) orelse return error.TagCountMismatch;
+        defer row.deinit();
+        if (!row.boolean(0)) return error.TagCountMismatch;
+    }
+    try c.exec("DROP TABLE original_tags", .{});
+}
+
 // Built once after VACUUM. Keep candidate probes off the pages holding article bodies.
 pub fn buildSearchRank(c: zqlite.Conn) !void {
     try c.exec(
@@ -403,20 +432,26 @@ fn createSchema(self: *LocalDb) !void {
         return err;
     };
 
-    // document_tags table
-    c.exec(
-        \\CREATE TABLE IF NOT EXISTS document_tags (
-        \\  document_uri TEXT NOT NULL,
-        \\  tag TEXT NOT NULL,
-        \\  PRIMARY KEY (document_uri, tag)
-        \\)
-    , .{}) catch |err| {
-        std.debug.print("local db: failed to create document_tags table: {}\n", .{err});
-        return err;
-    };
+    self.has_tag_ids = if (try c.row("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='document_tag_ids'", .{})) |row| blk: {
+        defer row.deinit();
+        break :blk true;
+    } else false;
+    if (!self.has_tag_ids) {
+        // document_tags table
+        c.exec(
+            \\CREATE TABLE IF NOT EXISTS document_tags (
+            \\  document_uri TEXT NOT NULL,
+            \\  tag TEXT NOT NULL,
+            \\  PRIMARY KEY (document_uri, tag)
+            \\)
+        , .{}) catch |err| {
+            std.debug.print("local db: failed to create document_tags table: {}\n", .{err});
+            return err;
+        };
 
-    // index for tag queries
-    c.exec("CREATE INDEX IF NOT EXISTS idx_document_tags_tag ON document_tags(tag)", .{}) catch {};
+        // index for tag queries
+        c.exec("CREATE INDEX IF NOT EXISTS idx_document_tags_tag ON document_tags(tag)", .{}) catch {};
+    }
 
     // index for base_path join (documents → publications via publication_uri)
     c.exec("CREATE INDEX IF NOT EXISTS idx_documents_publication_uri ON documents(publication_uri)", .{}) catch {};
@@ -843,4 +878,41 @@ test "adoptPending keeps previous snapshot and moves manifest sidecars" {
     // .new is consumed
     const fd = std.c.open(jp(&pb, dir, ".new").ptr, .{ .ACCMODE = .RDONLY }, @as(std.c.mode_t, 0));
     try std.testing.expect(fd < 0);
+}
+
+test "compact tags preserve URI lookups across vacuum and reopening" {
+    const c = try zqlite.open(":memory:", zqlite.OpenFlags.Create | zqlite.OpenFlags.ReadWrite);
+    defer c.close();
+    var local = LocalDb.init(std.testing.allocator, std.testing.io);
+    local.conn = c;
+    try local.createSchema();
+    try std.testing.expect(!local.has_tag_ids);
+    try c.exec("INSERT INTO documents(rowid,uri,did,rkey,title,content) VALUES (7,'u1','did','r1','a','a'),(11,'u2','did','r2','b','b')", .{});
+    try c.exec("INSERT INTO document_tags VALUES ('u1','x'),('u2','x'),('u1','y')", .{});
+    try compactSnapshot(c);
+    try buildSearchRank(c);
+    try local.createSchema();
+    try std.testing.expect(local.has_tag_ids);
+    local.read_pool[0] = c;
+    var totals = try @import("../server/dashboard.zig").localTags(&local);
+    defer totals.deinit();
+    const top = (try totals.next()).?;
+    try std.testing.expectEqualStrings("x", top.text(0));
+    try std.testing.expectEqual(2, top.int(1));
+    const row = (try c.row("SELECT group_concat(document_uri || tag) FROM (SELECT * FROM document_tags ORDER BY document_uri,tag)", .{})).?;
+    defer row.deinit();
+    try std.testing.expectEqualStrings("u1x,u1y,u2x", row.text(0));
+    var plan = try c.rows("EXPLAIN QUERY PLAN SELECT tag FROM document_tags WHERE document_uri = ?", .{"u1"});
+    defer plan.deinit();
+    while (try plan.next()) |step| try std.testing.expect(std.mem.indexOf(u8, step.text(3), "SCAN ") == null);
+}
+
+test "compact tags refuse to lose an orphan" {
+    const c = try zqlite.open(":memory:", zqlite.OpenFlags.Create | zqlite.OpenFlags.ReadWrite);
+    defer c.close();
+    var local = LocalDb.init(std.testing.allocator, std.testing.io);
+    local.conn = c;
+    try local.createSchema();
+    try c.exec("INSERT INTO document_tags VALUES ('missing','tag')", .{});
+    try std.testing.expectError(error.TagCountMismatch, compactSnapshot(c));
 }
