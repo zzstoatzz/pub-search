@@ -932,6 +932,11 @@ fn withLocalDocRecencyOrder(comptime sql: []const u8) []const u8 {
     return sql ++ "\n" ++ LOCAL_DOC_RECENCY_ORDER;
 }
 
+fn rankedQuery(local: *db.LocalDb, comptime makeSql: anytype, comptime variant: []const u8, args: anytype) !db.LocalDb.Rows {
+    if (local.has_search_rank) return local.query(makeSql("search_rank", variant), args);
+    return local.query(makeSql("documents", variant), args);
+}
+
 // Two-phase keyword search over document content. The inner pass ranks every
 // FTS match (rank + recency + policy flags) inside the FTS index and keeps
 // the top candidate_limit rowids; the outer pass reads full document rows for
@@ -942,7 +947,7 @@ fn withLocalDocRecencyOrder(comptime sql: []const u8) []const u8 {
 // (...)` — and FTS5 cannot take an IN-list as a rowid constraint, so that
 // was a second full scan of the query's posting union: 17s for "the*", 42
 // minutes for "a*" (docs/retro-2026-09-05-keyword-second-match-scan.md).
-fn localDocsFtsSql(comptime inner_extra_cond: []const u8) []const u8 {
+fn localDocsFtsSql(comptime source: []const u8, comptime inner_extra_cond: []const u8) []const u8 {
     return
     \\SELECT d.uri, d.did, d.title,
     \\  substr(d.content, 1, 8000) as snippet,
@@ -955,10 +960,10 @@ fn localDocsFtsSql(comptime inner_extra_cond: []const u8) []const u8 {
     \\  SELECT f2.rowid AS rid,
     \\    f2.rank + COALESCE((julianday('now') - julianday(NULLIF(d2.created_at, ''))) / 30.0, 120.0) AS score
     \\  FROM documents_fts f2
-    \\  JOIN documents d2 ON d2.rowid = f2.rowid
-    \\  WHERE f2.documents_fts MATCH ?
+    ++ "  JOIN " ++ source ++
+        \\ d2 ON d2.rowid = f2.rowid
+        \\  WHERE f2.documents_fts MATCH ?
     ++ inner_extra_cond ++ "\n" ++
-        \\  AND (? = '' OR d2.did = ?)
         \\  AND (? = '' OR d2.created_at >= ?)
         \\  AND (d2.is_bridgyfed IS NULL OR d2.is_bridgyfed = 0) AND (d2.url_dead IS NULL OR d2.url_dead = 0)
         \\  ORDER BY score, f2.rowid LIMIT ?
@@ -969,8 +974,8 @@ fn localDocsFtsSql(comptime inner_extra_cond: []const u8) []const u8 {
     ;
 }
 
-const LOCAL_DOCS_FTS_SQL = localDocsFtsSql("");
-const LOCAL_DOCS_FTS_PLATFORM_SQL = localDocsFtsSql("\n    AND d2.platform = ?");
+const LOCAL_DOCS_FTS_SQL = localDocsFtsSql("documents", "");
+const LOCAL_DOCS_FTS_PLATFORM_SQL = localDocsFtsSql("documents", "\n    AND d2.platform = ?");
 
 // Author-scoped keyword search. The shape above probes documents once per FTS
 // match before it can test the author, so its cost follows the query's whole
@@ -1015,6 +1020,31 @@ fn localDocsAuthorFtsSql(comptime inner_extra_cond: []const u8) []const u8 {
 const LOCAL_DOCS_AUTHOR_FTS_SQL = localDocsAuthorFtsSql("");
 const LOCAL_DOCS_AUTHOR_FTS_PLATFORM_SQL = localDocsAuthorFtsSql("\n  AND d2.platform = ?");
 
+fn localBasePathSql(comptime source: []const u8, comptime extra_cond: []const u8) []const u8 {
+    return
+    \\WITH candidates AS MATERIALIZED (
+    \\  SELECT d.rowid AS rid, rank + COALESCE((julianday('now') - julianday(NULLIF(d.created_at, ''))) / 30.0, 120.0) AS score
+    \\  FROM publications_fts pf
+    \\  JOIN publications p ON p.uri = pf.uri
+    ++ "  JOIN " ++ source ++
+        \\ d ON d.publication_uri = p.uri
+        \\  WHERE publications_fts MATCH ?
+    ++ extra_cond ++ "\n" ++
+        \\  AND (? = '' OR d.created_at >= ?)
+        \\  AND (d.is_bridgyfed IS NULL OR d.is_bridgyfed = 0) AND (d.url_dead IS NULL OR d.url_dead = 0)
+        \\  ORDER BY score, d.uri LIMIT ?
+        \\)
+        \\SELECT d.uri, d.did, d.title, '' as snippet,
+        \\  d.created_at, d.rkey, p.base_path,
+        \\  1 as has_publication, d.platform, COALESCE(d.path, '') as path,
+        \\  COALESCE(d.cover_image, '') as cover_image, COALESCE(p.name, '') as publication_name
+        \\FROM candidates c
+        \\JOIN documents d ON d.rowid = c.rid
+        \\JOIN publications p ON p.uri = d.publication_uri
+        \\ORDER BY c.score, d.uri
+    ;
+}
+
 // Author-scoped publication match, for the same reason as above: joining
 // publications_fts to documents reads every document of every matching
 // publication before the author test (21 s cold for one question, 2026-12-11).
@@ -1058,7 +1088,7 @@ const LOCAL_BASE_PATH_AUTHOR_PLATFORM_SQL = localBasePathAuthorSql("\nAND d.plat
 /// (filters must see the full match set; filtered queries keep the old shape).
 const CANDIDATE_PREFILTER_K: usize = 2000;
 
-fn localDocsPrefilterSql(comptime snippet_col: []const u8) []const u8 {
+fn localDocsPrefilterSql(comptime source: []const u8, comptime snippet_col: []const u8) []const u8 {
     return
     \\SELECT d.uri, d.did, d.title,
     ++ "  " ++ snippet_col ++ " as snippet,\n" ++
@@ -1071,7 +1101,8 @@ fn localDocsPrefilterSql(comptime snippet_col: []const u8) []const u8 {
         \\  SELECT c.rid AS rid,
         \\    c.rank + COALESCE((julianday('now') - julianday(NULLIF(d2.created_at, ''))) / 30.0, 120.0) AS score
         \\  FROM (SELECT rowid AS rid, rank FROM documents_fts WHERE documents_fts MATCH ? ORDER BY rank LIMIT ?) c
-        \\  JOIN documents d2 ON d2.rowid = c.rid
+    ++ "  JOIN " ++ source ++
+        \\ d2 ON d2.rowid = c.rid
         \\  WHERE (d2.is_bridgyfed IS NULL OR d2.is_bridgyfed = 0) AND (d2.url_dead IS NULL OR d2.url_dead = 0)
         \\  ORDER BY score, c.rid LIMIT ?
         \\) cand
@@ -1082,11 +1113,11 @@ fn localDocsPrefilterSql(comptime snippet_col: []const u8) []const u8 {
 }
 
 // Args: (fts_query, prefilter_k, candidate_limit, candidate_limit).
-const LOCAL_DOCS_FTS_PREFILTER_SQL = localDocsPrefilterSql("substr(d.content, 1, 8000)");
+const LOCAL_DOCS_FTS_PREFILTER_SQL = localDocsPrefilterSql("documents", "substr(d.content, 1, 8000)");
 
 // Snippet-free variant for hybrid fusion, which fills snippets after fusion
 // for the page-bound rows only.
-const LOCAL_DOCS_FTS_PREFILTER_NOSNIP_SQL = localDocsPrefilterSql("''");
+const LOCAL_DOCS_FTS_PREFILTER_NOSNIP_SQL = localDocsPrefilterSql("documents", "''");
 
 // Tag browse (no FTS text): fully local — document_tags and recommends both
 // live in the replica. Ranked by recency with a recommendation lift: score is
@@ -1393,7 +1424,6 @@ fn searchLocal(alloc: Allocator, local: *db.LocalDb, query: []const u8, tag_filt
         return error.UnsupportedQuery;
     }
 
-    // author condition: pass DID or "" (empty = no-op via SQL "? = '' OR d.did = ?")
     const author_val: []const u8 = if (author_filter) |af| af else "";
     const since_val: []const u8 = if (since_filter) |since| since else "";
 
@@ -1431,7 +1461,7 @@ fn searchLocal(alloc: Allocator, local: *db.LocalDb, query: []const u8, tag_filt
         var rows = if (author_val.len > 0)
             try local.query(LOCAL_DOCS_AUTHOR_FTS_PLATFORM_SQL, .{ fts_query, author_val, since_val, since_val, platform, candidate_limit, candidate_limit })
         else
-            try local.query(LOCAL_DOCS_FTS_PLATFORM_SQL, .{ fts_query, platform, author_val, author_val, since_val, since_val, candidate_limit, candidate_limit });
+            try rankedQuery(local, localDocsFtsSql, "\n    AND d2.platform = ?", .{ fts_query, platform, since_val, since_val, candidate_limit, candidate_limit });
         defer rows.deinit();
 
         while (try rows.next()) |row| {
@@ -1459,19 +1489,7 @@ fn searchLocal(alloc: Allocator, local: *db.LocalDb, query: []const u8, tag_filt
         var bp_rows = if (author_val.len > 0)
             try local.query(LOCAL_BASE_PATH_AUTHOR_PLATFORM_SQL, .{ fts_query, author_val, since_val, since_val, platform, candidate_limit })
         else
-            try local.query(withLocalDocRecencyOrder(
-                \\SELECT d.uri, d.did, d.title, '' as snippet,
-                \\  d.created_at, d.rkey, p.base_path,
-                \\  1 as has_publication, d.platform, COALESCE(d.path, '') as path,
-                \\  COALESCE(d.cover_image, '') as cover_image,
-                \\  COALESCE(p.name, '') as publication_name
-                \\FROM documents d
-                \\JOIN publications p ON d.publication_uri = p.uri
-                \\JOIN publications_fts pf ON p.uri = pf.uri
-                \\WHERE publications_fts MATCH ? AND d.platform = ? AND (? = '' OR d.did = ?)
-                \\AND (? = '' OR d.created_at >= ?)
-                \\AND (d.is_bridgyfed IS NULL OR d.is_bridgyfed = 0) AND (d.url_dead IS NULL OR d.url_dead = 0)
-            ), .{ fts_query, platform, author_val, author_val, since_val, since_val, candidate_limit });
+            try rankedQuery(local, localBasePathSql, "\n  AND d.platform = ?", .{ fts_query, platform, since_val, since_val, candidate_limit });
         defer bp_rows.deinit();
 
         while (try bp_rows.next()) |row| {
@@ -1498,11 +1516,11 @@ fn searchLocal(alloc: Allocator, local: *db.LocalDb, query: []const u8, tag_filt
         var rows = if (author_val.len > 0)
             try local.query(LOCAL_DOCS_AUTHOR_FTS_SQL, .{ fts_query, author_val, since_val, since_val, candidate_limit, candidate_limit })
         else if (since_val.len == 0 and !options.include_snippets)
-            try local.query(LOCAL_DOCS_FTS_PREFILTER_NOSNIP_SQL, .{ fts_query, CANDIDATE_PREFILTER_K, candidate_limit, candidate_limit })
+            try rankedQuery(local, localDocsPrefilterSql, "''", .{ fts_query, CANDIDATE_PREFILTER_K, candidate_limit, candidate_limit })
         else if (since_val.len == 0)
-            try local.query(LOCAL_DOCS_FTS_PREFILTER_SQL, .{ fts_query, CANDIDATE_PREFILTER_K, candidate_limit, candidate_limit })
+            try rankedQuery(local, localDocsPrefilterSql, "substr(d.content, 1, 8000)", .{ fts_query, CANDIDATE_PREFILTER_K, candidate_limit, candidate_limit })
         else
-            try local.query(LOCAL_DOCS_FTS_SQL, .{ fts_query, author_val, author_val, since_val, since_val, candidate_limit, candidate_limit });
+            try rankedQuery(local, localDocsFtsSql, "", .{ fts_query, since_val, since_val, candidate_limit, candidate_limit });
         defer rows.deinit();
 
         {
@@ -1537,19 +1555,7 @@ fn searchLocal(alloc: Allocator, local: *db.LocalDb, query: []const u8, tag_filt
         var bp_rows = if (author_val.len > 0)
             try local.query(LOCAL_BASE_PATH_AUTHOR_SQL, .{ fts_query, author_val, since_val, since_val, candidate_limit })
         else
-            try local.query(withLocalDocRecencyOrder(
-                \\SELECT d.uri, d.did, d.title, '' as snippet,
-                \\  d.created_at, d.rkey, p.base_path,
-                \\  1 as has_publication, d.platform, COALESCE(d.path, '') as path,
-                \\  COALESCE(d.cover_image, '') as cover_image,
-                \\  COALESCE(p.name, '') as publication_name
-                \\FROM documents d
-                \\JOIN publications p ON d.publication_uri = p.uri
-                \\JOIN publications_fts pf ON p.uri = pf.uri
-                \\WHERE publications_fts MATCH ? AND (? = '' OR d.did = ?)
-                \\AND (? = '' OR d.created_at >= ?)
-                \\AND (d.is_bridgyfed IS NULL OR d.is_bridgyfed = 0) AND (d.url_dead IS NULL OR d.url_dead = 0)
-            ), .{ fts_query, author_val, author_val, since_val, since_val, candidate_limit });
+            try rankedQuery(local, localBasePathSql, "", .{ fts_query, since_val, since_val, candidate_limit });
         defer bp_rows.deinit();
 
         {
@@ -2928,9 +2934,9 @@ test "keyword doc search: candidate pass probes documents by rowid, never a scan
 
     inline for (.{ LOCAL_DOCS_FTS_SQL, LOCAL_DOCS_FTS_PLATFORM_SQL }, .{ false, true }) |sql, has_platform| {
         var plan = if (has_platform)
-            try ldb.query("EXPLAIN QUERY PLAN " ++ sql, .{ "\"atproto\"*", "other", "", "", "", "", @as(usize, 83), @as(usize, 83) })
+            try ldb.query("EXPLAIN QUERY PLAN " ++ sql, .{ "\"atproto\"*", "other", "", "", @as(usize, 83), @as(usize, 83) })
         else
-            try ldb.query("EXPLAIN QUERY PLAN " ++ sql, .{ "\"atproto\"*", "", "", "", "", @as(usize, 83), @as(usize, 83) });
+            try ldb.query("EXPLAIN QUERY PLAN " ++ sql, .{ "\"atproto\"*", "", "", @as(usize, 83), @as(usize, 83) });
         defer plan.deinit();
         var saw_rowid_probe = false;
         var saw_outer_probe = false;
@@ -3072,6 +3078,72 @@ test "keyword doc search: candidate pass probes documents by rowid, never a scan
     const out_nosnip = try searchLocal(arena.allocator(), &ldb, "atproto", null, null, null, null, .{ .include_undiscoverable = true, .show_labeled = true, .include_snippets = false });
     try std.testing.expect(std.mem.indexOf(u8, out_nosnip, "at://doc/1") != null);
     try std.testing.expect(std.mem.indexOf(u8, out_nosnip, "at://doc/2") == null);
+
+    try checkSearchRank(&ldb, zpath, arena.allocator());
+}
+
+fn checkSearchRank(ldb: *db.LocalDb, zpath: [:0]const u8, alloc: Allocator) !void {
+    const zqlite = @import("zqlite");
+    const w = try zqlite.open(zpath.ptr, zqlite.OpenFlags.ReadWrite);
+    defer w.close();
+    try std.testing.expect(!try db.LocalDb.hasSearchRank(w));
+    try w.exec("CREATE INDEX idx_documents_publication_uri ON documents(publication_uri)", .{});
+    try w.exec(
+        \\WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<1024)
+        \\INSERT INTO documents(uri,did,title,created_at,publication_uri,platform,content)
+        \\SELECT 'at://perf/'||n, 'did:plc:perf', 'common', '2000-01-02', 'at://pub/w', 'leaflet', printf('%06000d',n) FROM ids
+    , .{});
+    try w.exec("INSERT INTO documents_fts(rowid,uri,title,content) SELECT rowid,uri,title,content FROM documents WHERE did='did:plc:perf'", .{});
+    try db.LocalDb.buildSearchRank(w);
+    ldb.has_search_rank = try db.LocalDb.hasSearchRank(w);
+    try std.testing.expect(ldb.has_search_rank);
+
+    inline for (.{ null, "leaflet" }) |platform| {
+        inline for (.{ null, "2000-01-01" }) |since| {
+            inline for (.{ true, false }) |snippets| {
+                const options: Options = .{ .include_undiscoverable = true, .show_labeled = true, .include_snippets = snippets };
+                ldb.has_search_rank = false;
+                const before = try searchLocal(alloc, ldb, "atproto", null, platform, since, null, options);
+                ldb.has_search_rank = true;
+                const after = try searchLocal(alloc, ldb, "atproto", null, platform, since, null, options);
+                try std.testing.expectEqualStrings(before, after);
+                try std.testing.expect(std.mem.indexOf(u8, after, "at://doc/4") != null);
+            }
+        }
+    }
+    // A new connection per query isolates SQLite cache misses from OS cache state and timing noise.
+    inline for (.{ "publication", "document" }, 0..) |kind, variant| {
+        var misses: [2]c_int = undefined;
+        inline for (.{ "documents", "search_rank" }, 0..) |source, idx| {
+            const reader = try zqlite.open(zpath.ptr, zqlite.OpenFlags.ReadOnly);
+            defer reader.close();
+            try reader.exec("PRAGMA mmap_size=0", .{});
+            var high: c_int = 0;
+            _ = zqlite.c.sqlite3_db_status(reader.conn, zqlite.c.SQLITE_DBSTATUS_CACHE_MISS, &misses[idx], &high, 1);
+            var rows = if (variant == 0)
+                try reader.rows(localBasePathSql(source, ""), .{ "atproto", "", "", @as(usize, 20) })
+            else
+                try reader.rows(localDocsPrefilterSql(source, "''"), .{ "common", CANDIDATE_PREFILTER_K, @as(usize, 20), @as(usize, 20) });
+            defer rows.deinit();
+            var count: usize = 0;
+            while (try rows.next()) |_| count += 1;
+            try std.testing.expectEqual(20, count);
+            _ = zqlite.c.sqlite3_db_status(reader.conn, zqlite.c.SQLITE_DBSTATUS_CACHE_MISS, &misses[idx], &high, 0);
+        }
+        std.debug.print("{s} ranking SQLite cache misses: {d} -> {d}\n", .{ kind, misses[0], misses[1] });
+        try std.testing.expect(misses[1] * 2 < misses[0]);
+    }
+    var pub_plan = try ldb.query("EXPLAIN QUERY PLAN " ++ localBasePathSql("search_rank", ""), .{ "atproto", "", "", @as(usize, 83) });
+    defer pub_plan.deinit();
+    var saw_pub_index = false;
+    var saw_doc_probe = false;
+    while (try pub_plan.next()) |row| {
+        const detail = row.text(3);
+        if (std.mem.indexOf(u8, detail, "USING INDEX search_rank_pub") != null) saw_pub_index = true;
+        if (std.mem.indexOf(u8, detail, "SEARCH d USING INTEGER PRIMARY KEY") != null) saw_doc_probe = true;
+        try std.testing.expect(std.mem.indexOf(u8, detail, "SCAN d ") == null);
+    }
+    try std.testing.expect(saw_pub_index and saw_doc_probe);
 }
 
 test "overlay merge: fresh docs appear, overlay wins on uri, tombstones suppress" {

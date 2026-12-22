@@ -246,6 +246,7 @@ pub fn run(allocator: Allocator, io: Io) !void {
         try solo.exec("PRAGMA wal_checkpoint(TRUNCATE)", .{});
         try solo.exec("PRAGMA journal_mode=DELETE", .{});
         try solo.exec("VACUUM", .{});
+        try LocalDb.buildSearchRank(solo);
         try solo.exec("PRAGMA journal_mode=WAL", .{});
         try solo.exec("PRAGMA wal_checkpoint(TRUNCATE)", .{});
 

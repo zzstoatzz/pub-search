@@ -31,6 +31,7 @@ threadlocal var tl_conn_idx: ?usize = null;
 threadlocal var tl_depth: usize = 0;
 
 conn: ?zqlite.Conn = null,
+has_search_rank: bool = false,
 read_conn: ?zqlite.Conn = null, // legacy single read conn (kept as pool[0] alias)
 // READ POOL — one connection per thread, reference-counted.
 //
@@ -241,7 +242,29 @@ fn openDb(self: *LocalDb, path_env: []const u8, is_retry: bool) !void {
     }
 
     try self.createSchema();
+    self.has_search_rank = try hasSearchRank(self.conn.?);
     std.debug.print("local db: initialized\n", .{});
+}
+
+pub fn hasSearchRank(c: zqlite.Conn) !bool {
+    const row = try c.row("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='search_rank'", .{}) orelse return false;
+    defer row.deinit();
+    return true;
+}
+
+// Built once after VACUUM. Keep candidate probes off the pages holding article bodies.
+pub fn buildSearchRank(c: zqlite.Conn) !void {
+    try c.exec(
+        \\CREATE TABLE search_rank (
+        \\  id INTEGER PRIMARY KEY, created_at TEXT, platform TEXT, is_bridgyfed INTEGER,
+        \\  url_dead INTEGER, publication_uri TEXT, uri TEXT
+        \\)
+    , .{});
+    try c.exec(
+        \\INSERT INTO search_rank
+        \\SELECT rowid, created_at, platform, is_bridgyfed, url_dead, publication_uri, uri FROM documents
+    , .{});
+    try c.exec("CREATE INDEX search_rank_pub ON search_rank(publication_uri) WHERE publication_uri IS NOT NULL", .{});
 }
 
 pub fn deinit(self: *LocalDb) void {

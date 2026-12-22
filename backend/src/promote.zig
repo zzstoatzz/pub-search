@@ -497,8 +497,8 @@ const CacheShedder = struct {
 
 /// What a search touches on the snapshot: the FTS index b-trees (term
 /// index, segment data, per-doc sizes for bm25) and the small publications
-/// side. `documents` rows themselves are read only for the handful of hits
-/// a query returns. Order is cheapest-and-hottest first, so a budget cut
+/// side, plus compact ranking data on snapshots that carry it.
+/// Order is cheapest-and-hottest first, so a budget cut
 /// lands on the tail of documents_fts_data.
 const HOT_SET = [_][]const u8{
     "SELECT uri, base_path FROM publications",
@@ -507,6 +507,8 @@ const HOT_SET = [_][]const u8{
     "SELECT c0, c1, c2, c3 FROM publications_fts_content",
     "SELECT term FROM documents_fts_idx",
     "SELECT sz FROM documents_fts_docsize",
+    "SELECT uri, publication_uri, created_at, platform FROM search_rank",
+    "SELECT publication_uri FROM search_rank INDEXED BY search_rank_pub WHERE publication_uri IS NOT NULL",
     "SELECT block FROM documents_fts_data",
 };
 
@@ -691,9 +693,9 @@ pub fn sha256File(io: Io, path: []const u8, out_hex: *[64]u8) !u64 {
 }
 
 test "hot set column counts" {
-    try std.testing.expectEqual(@as(usize, 2), columnCount(HOT_SET[0]));
-    try std.testing.expectEqual(@as(usize, 4), columnCount(HOT_SET[3]));
-    try std.testing.expectEqual(@as(usize, 1), columnCount(HOT_SET[6]));
+    inline for (HOT_SET, [_]usize{ 2, 1, 1, 4, 1, 1, 4, 1, 1 }) |sql, count| {
+        try std.testing.expectEqual(count, columnCount(sql));
+    }
 }
 
 fn testDbPath(buf: *[96]u8, comptime name: []const u8) [:0]const u8 {

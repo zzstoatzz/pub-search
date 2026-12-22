@@ -15,6 +15,26 @@ a CF edge cache (`/api/*`, 60s + stale-while-revalidate). see
 [overlay-serving.md](overlay-serving.md) for the full design, measurements,
 and flags.
 
+### candidate reads
+
+the offline builder writes an optional `search_rank` table after VACUUM. its
+integer primary key matches the document and FTS rowid. it holds the date,
+platform, policy flags, publication URI and document URI needed for ranking.
+this keeps the ranking pass off pages shared with article bodies. publication
+matches use the publication URI index and materialize the top rowids before
+loading document fields. author-scoped searches still start with the DID index.
+
+the server checks for the table once per opened snapshot. older v5 files use
+`documents` directly, so no backfill runs on the serving machine. the table
+and its index share the existing warmup budget with FTS. the tradeoff is a
+larger snapshot and potentially less room for FTS segment data in that budget.
+
+the keyword plan test compares both paths on fresh SQLite connections with
+mmap disabled. its cache misses measure pages requested from the OS, which
+may already have them in memory. after adoption, compare the durations of
+`search.iterate.docs_fts`, `search.iterate.base_path` and `http.search` in
+Logfire across comparable query mixes and snapshot ages.
+
 ### why FTS5 works for now
 
 - **scale**: ~18k documents. FTS5 handles this trivially.
