@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>pub search / labels</title>
-  <meta name="description" content="bulk-generated labels — automated accounts pub-search won't index, with the reason for each">
+  <meta name="description" content="which accounts pub search labels as bulk-generated and why">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect x='4' y='18' width='6' height='10' fill='%231B7340'/><rect x='13' y='12' width='6' height='16' fill='%231B7340'/><rect x='22' y='6' width='6' height='22' fill='%231B7340'/></svg>">
   <link rel="manifest" href="/manifest.webmanifest">
   <meta name="theme-color" content="#0d0d0d">
@@ -21,6 +21,7 @@
   <style>
     .lead { color: var(--text-secondary); font-size: 0.82rem; line-height: 1.55; margin: -0.4rem 0 1.4rem; }
     .lead code { background: var(--bg-hover); padding: 0.05rem 0.3rem; border-radius: 3px; color: var(--text-secondary); }
+    .lead a { white-space: nowrap; }
     .lead a code { color: inherit; }
 
     /* the decision path, as a live instrument strip */
@@ -69,30 +70,28 @@
   <div class="container">
     <h1><a href="/" class="title">pub search</a> <span class="dim">/ labels</span> <button class="lf-settings-btn" id="settings-btn" aria-label="settings" title="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01A1.65 1.65 0 0 0 10 4.6V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg></button></h1>
     <p class="lead">
-      pub-search is a search engine for writing that someone — a person or an AI —
-      actually wrote. Some accounts publish pages that look stamped out by a system
-      instead: one per TV episode, per patent filing, per recall notice. Those accounts
-      get a public
-      <a href="https://atproto.com/specs/label" target="_blank" rel="noopener" title="an AT Protocol label: a signed, public note attached to an account. other apps can subscribe to a labeler and use its labels however they choose."><code>bulk-generated</code></a>
-      label and are left out of search results — unless deliberately <span style="color:#2a9d5c">kept</span>.
-      The call is automated: a pattern check nominates, a model on
-      <a href="https://cocore.dev" target="_blank" rel="noopener">co/core</a> decides.
+      <a href="https://atproto.com/specs/label" target="_blank" rel="noopener"><code>bulk-generated</code></a>
+      means an account publishes pages from a template, like one per patent.
+      we hide these accounts from search unless marked “kept”.
+      repeated title patterns can trigger a model review via
+      <a href="https://commons.waow.tech/" target="_blank" rel="noopener">Commons</a>.
+      <a href="https://github.com/zzstoatzz/pub-search/blob/main/backend/src/ingest/review_prompt.txt" target="_blank" rel="noopener">read the prompt</a>
     </p>
 
     <div class="pipeline" id="pipeline">
-      <div class="stage" title="the firehose is the live public feed of everything published on the AT Protocol network. pub-search follows it and keeps a running profile of every account that publishes writing; an account is only ever evaluated after 50+ documents.">
+      <div class="stage" title="we start checking an account after 50 documents.">
         <div class="stage-name">firehose</div>
         <div class="stage-value" id="st-observing">…</div>
       </div>
-      <div class="stage" title="a cheap check for repeated structure across an account's titles, scored 0–1. reaching 0.50 only nominates the account for review — this step never decides anything.">
+      <div class="stage" title="repeated title patterns can trigger a review.">
         <div class="stage-name">pattern check</div>
         <div class="stage-value">score ≥ 0.50</div>
       </div>
-      <div class="stage" title="a language model reads titles and excerpts drawn from across the account's whole history and answers one question: did someone write this, or was it stamped out one-per-record? two of three votes decide; each vote sees a different sample, and unclear answers are retried, never forced.">
+      <div class="stage" title="a model reviews different samples until two votes agree.">
         <div class="stage-name">model review</div>
         <div class="stage-value" id="st-review">2-of-3 votes</div>
       </div>
-      <div class="stage" title="a confirmed account gets the bulk-generated label — public, signed, and reversible — and its pages leave search results (unless kept).">
+      <div class="stage" title="labels are public and reversible.">
         <div class="stage-name">label</div>
         <div class="stage-value" id="st-labeled">…</div>
       </div>
@@ -102,10 +101,7 @@
     <div id="cleared-wrap"></div>
 
     <p class="foot">
-      these labels are <a href="https://atproto.com/specs/label" target="_blank" rel="noopener" title="served at labeler.pub-search.waow.tech — anyone can query or subscribe to them">published openly</a>,
-      so anyone can check them or build on them. think we got something wrong? every label is
-      reversible — <a href="https://bsky.app/profile/pub-search.waow.tech" target="_blank" rel="noopener">reach out</a>
-      and we'll take another look.
+      did we get one wrong? <a href="https://bsky.app/profile/pub-search.waow.tech" target="_blank" rel="noopener">let us know</a>.
     </p>
   </div>
 
@@ -134,7 +130,7 @@
       // is this account in the search index or not?
       const status = a.state !== 'labeled' ? ''
         : a.kept
-          ? `<span class="kept" title="the label is accurate — we've just chosen to keep this account in results for now. ideally you'd control per label how each one affects your experience (like bluesky's moderation settings); we're considering that but haven't built it yet.">kept in search</span>`
+          ? `<span class="kept" title="we chose to keep this account in search despite the label.">kept in search</span>`
           : '<span class="docs">not in search</span>';
       const reason = a.reason
         ? `<div class="reason${muted ? ' muted' : ''}">${esc(a.reason)}</div>`
