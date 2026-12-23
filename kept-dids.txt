@@ -7,3 +7,4 @@
 # Format: one DID per line; inline '# <domain> <why kept>' comment.
 
 did:plc:4z33k5fjzw2ew3u373pg7ku5  # thefestivusproject.com a Seinfeld episode catalog, kept because it is delightful
+did:plc:uyph4xrcc6m3zouwnff4pifu  # tcpinball.org Traverse City pinball league, results posts and all, kept because it is a real local club
