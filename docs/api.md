@@ -322,8 +322,10 @@ backdated; authors with non-TID keys are dated by their earliest `created_at`.
 subscribed to and ranks them by
 `100·log10(1+recommenders) + 60·log10(1+subscribers) + 20·log10(1+posts)`;
 `view=posts` ranks every newcomer by post count. Excluded authors and authors with
-no visible document are left out. Local-replica only, cached per (view, window),
-capped at 100 rows; `limit`/`offset` page through them.
+no visible document are left out. Both views and all three windows share one
+local replica scan per refresh. The cache publishes all six results together
+and keeps the previous set if a refresh fails. Each result holds up to 100
+rows. Use `limit` and `offset` to page through them.
 
 **response:**
 ```json

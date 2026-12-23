@@ -29,7 +29,6 @@ const classifier = @import("../ingest/classifier.zig");
 const visibility = @import("../visibility.zig");
 const search = @import("search.zig");
 const recommended = @import("recommended.zig");
-const cache = @import("cache.zig");
 const pubkey = @import("pubkey.zig");
 
 pub const Window = enum {
@@ -112,6 +111,7 @@ const Author = struct {
     recent: []const []const u8,
     recommenders: u32 = 0,
     subscribers: u32 = 0,
+    samples: ?[]const Sample = null,
 
     fn score(self: Author) f64 {
         return 100.0 * log1(self.recommenders) + 60.0 * log1(self.subscribers) + 20.0 * log1(self.posts);
@@ -202,13 +202,7 @@ const SCAN_SQL = "SELECT uri FROM documents ORDER BY uri";
 
 /// Every author whose first record is within the widest window, with their
 /// recommender and subscriber counts. Window and view are applied by `render`.
-fn compute(alloc: Allocator, local: *db.LocalDb) !Board {
-    const now_us = blk: {
-        var rows = try local.query("SELECT CAST(strftime('%s', 'now') AS INTEGER)", .{});
-        defer rows.deinit();
-        const row = try rows.next() orelse return error.NoClock;
-        break :blk row.int(0) * 1_000_000;
-    };
+fn compute(alloc: Allocator, local: *db.LocalDb, now_us: i64) !Board {
     const cutoff_us = now_us - Window.quarter.days() * DAY_US;
     const ceiling_us = now_us + DAY_US;
 
@@ -406,9 +400,10 @@ fn render(alloc: Allocator, local: *db.LocalDb, board: Board, view: View, window
     var written: usize = 0;
     for (order.items) |i| {
         if (written == MAX_ROWS) break;
-        const a = board.authors[i];
+        const a = &board.authors[i];
         if (excluded(a.did)) continue;
-        const samples = try samplesFor(alloc, local, a);
+        if (a.samples == null) a.samples = try samplesFor(alloc, local, a.*);
+        const samples = a.samples.?;
         // nothing of theirs is showable (dead links, opted out of discovery)
         if (samples.len == 0) continue;
         try jw.write(JsonRow{
@@ -425,53 +420,128 @@ fn render(alloc: Allocator, local: *db.LocalDb, board: Board, view: View, window
     return try output.toOwnedSlice();
 }
 
-fn fetchFrom(alloc: Allocator, local: *db.LocalDb, view: View, window: Window) ![]const u8 {
-    const board = try compute(alloc, local);
-    return render(alloc, local, board, view, window);
+// A refresh owns one 90-day board. Only the six finished JSON bodies
+// outlive it, and readers see either the entire old set or the new one.
+const Bodies = [std.enums.values(View).len][std.enums.values(Window).len][]const u8;
+
+const Generation = struct {
+    storage: std.heap.ArenaAllocator = .init(std.heap.page_allocator),
+    bodies: Bodies = undefined,
+
+    fn deinit(self: *Generation) void {
+        self.storage.deinit();
+    }
+};
+
+fn build(local: *db.LocalDb) !Generation {
+    var scratch = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer scratch.deinit();
+    // Keep the pool checkout alive across the entire build so an adoption
+    // cannot retire this replica between the scan and sample lookups.
+    var clock = try local.query("SELECT CAST(strftime('%s', 'now') AS INTEGER)", .{});
+    defer clock.deinit();
+    const row = try clock.next() orelse return error.NoClock;
+    const board = blk: {
+        const span = logfire.span("new_publishers.compute", .{});
+        defer span.end();
+        break :blk try compute(scratch.allocator(), local, row.int(0) * 1_000_000);
+    };
+
+    var next: Generation = .{};
+    errdefer next.deinit();
+    const span = logfire.span("new_publishers.render", .{});
+    defer span.end();
+    for (std.enums.values(View), 0..) |view, v| {
+        for (std.enums.values(Window), 0..) |window, w| {
+            const body = try render(scratch.allocator(), local, board, view, window);
+            next.bodies[v][w] = try next.storage.allocator().dupe(u8, body);
+        }
+    }
+    return next;
 }
 
-/// The leaderboard for (view, window), computed from the local replica. Used
-/// by the cache refresh thread and the cold path in the handler.
-pub fn fetch(alloc: Allocator, view: View, window: Window) ![]const u8 {
-    const local = db.getLocalDb() orelse return error.NotInitialized;
-    return fetchFrom(alloc, local, view, window);
-}
-
-fn refresh(view: View, window: Window, alloc: Allocator) anyerror![]const u8 {
+fn buildCurrent() !Generation {
     const span = logfire.span("new_publishers.refresh", .{});
     defer span.end();
-    span.setAttribute("view", view.slug());
-    span.setAttribute("window", window.slug());
-    return fetch(alloc, view, window);
+    const local = db.getLocalDb() orelse return error.NotInitialized;
+    return build(local);
 }
 
-fn refreshReaders(slot: Window, alloc: Allocator) anyerror![]const u8 {
-    return refresh(.readers, slot, alloc);
+const Cache = struct {
+    mu: Io.Mutex = .init,
+    ready: Io.Condition = .init,
+    refreshing: bool = false,
+    current: ?Generation = null,
+
+    fn snapshot(self: *Cache, io: Io, view: View, window: Window, alloc: Allocator) !?[]u8 {
+        self.mu.lockUncancelable(io);
+        defer self.mu.unlock(io);
+        const current = self.current orelse return null;
+        return try alloc.dupe(u8, current.bodies[@backingInt(view)][@backingInt(window)]);
+    }
+
+    fn refresh(self: *Cache, io: Io, force: bool, comptime produce: fn () anyerror!Generation) !void {
+        self.mu.lockUncancelable(io);
+        if (self.refreshing) {
+            defer self.mu.unlock(io);
+            while (self.refreshing) self.ready.waitUncancelable(io, &self.mu);
+            if (self.current == null) return error.RefreshFailed;
+            return;
+        }
+        if (!force and self.current != null) {
+            self.mu.unlock(io);
+            return;
+        }
+        self.refreshing = true;
+        self.mu.unlock(io);
+
+        defer {
+            self.mu.lockUncancelable(io);
+            self.refreshing = false;
+            self.ready.broadcast(io);
+            self.mu.unlock(io);
+        }
+        const next = try produce();
+        self.mu.lockUncancelable(io);
+        var old = self.current;
+        self.current = next;
+        self.mu.unlock(io);
+        if (old) |*generation| generation.deinit();
+    }
+};
+
+var cache: Cache = .{};
+var retry_worker: std.atomic.Value(bool) = .init(false);
+
+pub fn snapshot(io: Io, view: View, window: Window, alloc: Allocator) !?[]u8 {
+    if (retry_worker.swap(false, .acq_rel)) init(io);
+    return cache.snapshot(io, view, window, alloc);
 }
 
-fn refreshPosts(slot: Window, alloc: Allocator) anyerror![]const u8 {
-    return refresh(.posts, slot, alloc);
+pub fn fill(io: Io, view: View, window: Window, alloc: Allocator) ![]u8 {
+    try cache.refresh(io, false, buildCurrent);
+    return try cache.snapshot(io, view, window, alloc) orelse error.RefreshFailed;
 }
 
-pub const ReadersCache = cache.WindowedJsonCache(Window, .{
-    .name = "new_publishers.readers",
-    .refresh = &refreshReaders,
-});
-pub const PostsCache = cache.WindowedJsonCache(Window, .{
-    .name = "new_publishers.posts",
-    .refresh = &refreshPosts,
-});
-
-pub fn snapshot(view: View, window: Window, alloc: Allocator) !?[]u8 {
-    return switch (view) {
-        .readers => ReadersCache.snapshot(window, alloc),
-        .posts => PostsCache.snapshot(window, alloc),
-    };
+fn refreshLoop(io: Io) void {
+    defer retry_worker.store(true, .release);
+    var first = true;
+    while (true) {
+        cache.refresh(io, !first, buildCurrent) catch |err| {
+            logfire.warn("new_publishers cache: refresh failed: {}", .{err});
+        };
+        first = false;
+        io.sleep(Io.Duration.fromSeconds(1800), .awake) catch return;
+    }
 }
 
 pub fn init(io: Io) void {
-    ReadersCache.init(io);
-    PostsCache.init(io);
+    const thread = std.Thread.spawn(.{}, refreshLoop, .{io}) catch |err| {
+        retry_worker.store(true, .release);
+        logfire.warn("new_publishers cache: refresh thread failed: {}", .{err});
+        return;
+    };
+    thread.detach();
 }
 
 pub const sliceJson = recommended.sliceJson;
@@ -629,11 +699,13 @@ test "new publishers: who counts as new, how they rank, what is hidden" {
     try visibility.installForTest(&.{});
     defer visibility.resetForTest();
 
+    var generation = try build(&ldb);
+    defer generation.deinit();
     const Parsed = []const struct { did: []const u8, firstAt: []const u8, posts: u32, recommenders: u32, subscribers: u32, samples: []const Sample };
 
     // readers, 30 days: only newcomers someone else endorsed, inside the window
     {
-        const body = try fetchFrom(alloc, &ldb, .readers, .month);
+        const body = generation.bodies[@backingInt(View.readers)][@backingInt(Window.month)];
         const rows = (try json.parseFromSliceLeaky(Parsed, alloc, body, .{}));
         try t.expectEqual(@as(usize, 1), rows.len);
         try t.expectEqualStrings("did:plc:endorsed", rows[0].did);
@@ -648,7 +720,7 @@ test "new publishers: who counts as new, how they rank, what is hidden" {
 
     // readers, 90 days: the 60-day-old newcomer joins, ranked below
     {
-        const body = try fetchFrom(alloc, &ldb, .readers, .quarter);
+        const body = generation.bodies[@backingInt(View.readers)][@backingInt(Window.quarter)];
         const rows = (try json.parseFromSliceLeaky(Parsed, alloc, body, .{}));
         try t.expectEqual(@as(usize, 2), rows.len);
         try t.expectEqualStrings("did:plc:endorsed", rows[0].did);
@@ -658,7 +730,7 @@ test "new publishers: who counts as new, how they rank, what is hidden" {
     // posts, 30 days: everyone new by volume; veterans, undatable-old slugs and
     // dead-link-only authors are absent
     {
-        const body = try fetchFrom(alloc, &ldb, .posts, .month);
+        const body = generation.bodies[@backingInt(View.posts)][@backingInt(Window.month)];
         const rows = (try json.parseFromSliceLeaky(Parsed, alloc, body, .{}));
         try t.expectEqual(@as(usize, 4), rows.len);
         try t.expectEqualStrings("did:plc:prolific", rows[0].did);
@@ -683,4 +755,95 @@ test "new publishers: who counts as new, how they rank, what is hidden" {
         const detail = (try plan.next()).?.text(3);
         try t.expect(std.mem.indexOf(u8, detail, "COVERING INDEX") != null);
     }
+}
+
+test "shared board keeps the previous generation on failure and owns every response" {
+    const Fake = struct {
+        fn fail() !Generation {
+            return error.RefreshBoom;
+        }
+        fn good() !Generation {
+            var g: Generation = .{};
+            errdefer g.deinit();
+            for (std.enums.values(View), 0..) |view, v| {
+                for (std.enums.values(Window), 0..) |window, w| {
+                    g.bodies[v][w] = try std.fmt.allocPrint(g.storage.allocator(), "{s}/{s}", .{ view.slug(), window.slug() });
+                }
+            }
+            return g;
+        }
+    };
+    const t = std.testing;
+    var threaded = Io.Threaded.init(t.allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    var c: Cache = .{};
+    defer if (c.current) |*g| g.deinit();
+    try t.expectError(error.RefreshBoom, c.refresh(io, false, Fake.fail));
+    try t.expect(try c.snapshot(io, .posts, .month, t.allocator) == null);
+    try c.refresh(io, false, Fake.good);
+    try c.refresh(io, false, Fake.fail);
+    try t.expectError(error.RefreshBoom, c.refresh(io, true, Fake.fail));
+    for (std.enums.values(View)) |view| {
+        for (std.enums.values(Window)) |window| {
+            const bytes = (try c.snapshot(io, view, window, t.allocator)).?;
+            defer t.allocator.free(bytes);
+            try c.refresh(io, true, Fake.good);
+            var buf: [40]u8 = undefined;
+            try t.expectEqualStrings(try std.fmt.bufPrint(&buf, "{s}/{s}", .{ view.slug(), window.slug() }), bytes);
+        }
+    }
+}
+
+test "shared board coalesces cold readers and serves the previous generation while rebuilding" {
+    const Fixture = struct {
+        var calls: std.atomic.Value(u32) = .init(0);
+        var entered: Io.Event = .unset;
+        var release: Io.Event = .unset;
+        var io: Io = undefined;
+
+        fn produce() !Generation {
+            const n = calls.fetchAdd(1, .monotonic);
+            entered.set(io);
+            release.waitUncancelable(io);
+            const value: []const u8 = if (n == 0) "first" else "second";
+            return .{ .bodies = @splat(@splat(value)) };
+        }
+
+        fn load(c: *Cache, force: bool) void {
+            c.refresh(io, force, produce) catch unreachable;
+        }
+    };
+    const t = std.testing;
+    var threaded = Io.Threaded.init(t.allocator, .{});
+    defer threaded.deinit();
+    Fixture.io = threaded.io();
+    var c: Cache = .{};
+    defer if (c.current) |*g| g.deinit();
+    {
+        const first = try std.Thread.spawn(.{}, Fixture.load, .{ &c, false });
+        defer first.join();
+        Fixture.entered.waitUncancelable(Fixture.io);
+        const second = std.Thread.spawn(.{}, Fixture.load, .{ &c, false }) catch |err| {
+            Fixture.release.set(Fixture.io);
+            return err;
+        };
+        Fixture.release.set(Fixture.io);
+        second.join();
+    }
+    try t.expectEqual(@as(u32, 1), Fixture.calls.load(.monotonic));
+    Fixture.entered = .unset;
+    Fixture.release = .unset;
+    {
+        const thread = try std.Thread.spawn(.{}, Fixture.load, .{ &c, true });
+        defer thread.join();
+        defer Fixture.release.set(Fixture.io);
+        Fixture.entered.waitUncancelable(Fixture.io);
+        const body = (try c.snapshot(Fixture.io, .readers, .quarter, t.allocator)).?;
+        defer t.allocator.free(body);
+        try t.expectEqualStrings("first", body);
+    }
+    const body = (try c.snapshot(Fixture.io, .posts, .month, t.allocator)).?;
+    defer t.allocator.free(body);
+    try t.expectEqualStrings("second", body);
 }

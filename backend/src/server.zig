@@ -205,7 +205,7 @@ fn handleRequest(server: *http.Server, request: *http.Server.Request, io: Io) !v
     } else if (mem.eql(u8, path, "/subscribers")) {
         try handleSubscribers(request, target);
     } else if (mem.eql(u8, path, "/new-publishers")) {
-        try handleNewPublishers(request, target);
+        try handleNewPublishers(request, target, io);
     } else if (mem.eql(u8, path, "/wrapped")) {
         try handleWrapped(request, target, io);
     } else if (mem.eql(u8, path, "/document")) {
@@ -851,7 +851,7 @@ fn handleSubscribed(request: *http.Server.Request, target: []const u8, io: Io) !
 /// (`14d|30d|90d`). `view=readers` ranks the ones other people have recommended
 /// or subscribed to; `view=posts` ranks everyone by volume. Cached per
 /// (view, window); the cold path computes from the local replica.
-fn handleNewPublishers(request: *http.Server.Request, target: []const u8) !void {
+fn handleNewPublishers(request: *http.Server.Request, target: []const u8, io: Io) !void {
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
@@ -870,16 +870,15 @@ fn handleNewPublishers(request: *http.Server.Request, target: []const u8) !void 
     span.setAttribute("window", window.slug());
     span.setAttribute("view", view.slug());
 
-    var snapshot = try new_publishers.snapshot(view, window, alloc);
+    var snapshot = try new_publishers.snapshot(io, view, window, alloc);
     if (snapshot != null) {
         span.setAttribute("cache", "hit");
     } else {
         span.setAttribute("cache", "cold");
-        const fresh = new_publishers.fetch(alloc, view, window) catch {
+        snapshot = new_publishers.fill(io, view, window, alloc) catch {
             try sendJson(request, "{\"error\":\"new publishers unavailable\"}");
             return;
         };
-        snapshot = try alloc.dupe(u8, fresh);
     }
 
     const sliced = try new_publishers.sliceJson(alloc, snapshot.?, limit, offset);
