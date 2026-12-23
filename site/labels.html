@@ -145,13 +145,21 @@
 
     (async function () {
       let data;
-      try { data = await (await fetch(`${API_URL}/api/labeler`)).json(); }
-      catch { document.getElementById('list').innerHTML = '<div class="empty">failed to load.</div>'; return; }
+      try {
+        const response = await fetch(`${API_URL}/api/labeler`);
+        if (!response.ok) throw new Error(response.statusText);
+        data = await response.json();
+        if (!Array.isArray(data.authors) || !data.counts) throw new Error('missing label data');
+      } catch {
+        document.getElementById('pipeline').remove();
+        document.getElementById('list').innerHTML = '<div class="empty">couldn’t load labels. <a href="/labels">try again</a></div>';
+        return;
+      }
 
-      const authors = data.authors || [];
+      const authors = data.authors;
       const labeled = authors.filter(a => a.state === 'labeled');
       const cleared = authors.filter(a => a.state === 'rejected' || a.state === 'vetoed');
-      const c = data.counts || {};
+      const c = data.counts;
 
       const watching = (c.observing || 0) + (c.pending || 0) + (c.labeled || 0) + (c.rejected || 0) + (c.vetoed || 0);
       document.getElementById('st-observing').innerHTML = `<b>${watching.toLocaleString()}</b> authors`;
