@@ -57,7 +57,7 @@ user query: "crypto-casino"
      ↓
 buildFtsQuery(): "crypto OR casino*"
      ↓
-FTS5 MATCH query with BM25 + recency decay (on local SQLite replica)
+FTS5 MATCH query scored by weighted BM25 (on local SQLite replica)
      ↓
 candidates by rowid; snippet built in Zig from the document text
 ```
@@ -67,18 +67,26 @@ key decisions (see [search-syntax.md](search-syntax.md) for the user-facing refe
 - **quoted phrases** passed through to FTS5 for exact matching
 - **prefix match on last word** for type-ahead feel (bare words only, not phrases)
 - **unicode61 tokenizer** splits on non-alphanumeric (we match this in buildFtsQuery)
-- **recency decay** boosts recent docs: `ORDER BY rank + (days_old / 30)`
+- **one relevance score**: `docScore()` in `search.zig` is
+  `bm25(<fts table>, 0, 2, 1)`, a title match counting twice a body match.
+  every text query over document content orders by it, on the replica, the
+  overlay and turso. age is not in it: adding a point per 30 days put a
+  document from 2020 below any passing mention from this month, and in a
+  graded test of short topical queries no milder age term beat leaving it out.
+  `scripts/known-item` checks that documents are still found by their titles
+- **publication matches** (name, description, subdomain) order by the
+  publication's own BM25, then newest document first
 
 ### local-first routing (2026-08-04)
 
 `searchKeyword` tries the local replica first (`searchLocal`) and falls back to
 Turso only on error or when the replica isn't ready. Served locally:
 
-- **FTS text queries** (with any of platform/since/author): BM25 + recency
+- **FTS text queries** (with any of platform/since/author): the document score
 - **tag browse** (tag, no text): ranked `months_old − RECOMMEND_LIFT·ln(1+recommenders)`
   — the replica carries `document_tags` and `recommends`, so one recommend
   outranks ~2 months of freshness while unrecommended docs stay newest-first
-- **text within a tag**: BM25 + recency restricted to the tag's documents.
+- **text within a tag**: the document score restricted to the tag's documents.
   ⚠️ the tag restriction is an `IN` subquery, NOT a join — a join let SQLite
   drive from the tag index and probe FTS per row (~8s on the real corpus).
   An `EXPLAIN QUERY PLAN` test asserts the FTS index drives; keep it passing.
@@ -92,7 +100,7 @@ all in `backend/src/server/search.zig`:
 
 | component | FTS5-specific |
 |-----------|---------------|
-| query definitions | `MATCH`, `ORDER BY rank`; `snippet()` only in the tag path |
+| query definitions | `MATCH`, `bm25()`, `rank`; `snippet()` only in the tag path |
 | `buildFtsQuery()` | constructs FTS5 syntax |
 | schema | `documents_fts`, `publications_fts` virtual tables |
 

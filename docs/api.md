@@ -106,7 +106,7 @@ hybrid mode adds `source` and `score` fields:
 - `looseleaf`: standalone document (no publication)
 - `publication`: the publication itself (only returned for text queries, not tag/platform filters)
 
-**ranking:** hybrid BM25 + recency. text relevance primary, recent docs boosted (~1 point per 30 days).
+**ranking:** keyword results are ordered by BM25 with title matches counting twice; document age does not affect it. requests without `q` return newest first (tag browse also lifts recommended documents).
 
 ### document
 

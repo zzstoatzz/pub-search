@@ -29,16 +29,19 @@ for up to 2 hours.
   freshness cache, never a source of truth.
 - **read path** (`server/search.zig`): keyword and tag queries run the
   snapshot query and a capped overlay query (`OVERLAY_HIT_CAP`), computing the
-  IDENTICAL score expression (`bm25 rank + days_old/30`) per source, then
+  same score (`docScore()`, title-weighted bm25) per source, then
   merge in Zig: overlay wins on uri collision, tombstones suppress snapshot
   hits, and the merged stream feeds the existing dedup/visibility gates so
   the response shape is unchanged. semantic/hybrid hydration
   (`fetchLocalExtras`, `isBridgyFed`) reads overlay-first.
-  - bm25 across two FTS tables is not one scale in general; it works here
-    because ranking is recency-dominant and overlay rows are at most one
-    build-cadence old. verified empirically at cutover (A/B parity on 4
-    surfaces; the positive case: a doc indexed post-snapshot was a miss with
-    `overlay=0` and a HIT with `overlay=1`).
+  - bm25 across two FTS tables is not one scale: each table counts how rare a
+    word is among its own rows, so a word looks more common in a small
+    overlay and a new document scores too low until the next snapshot holds
+    it. simulated with the newest 10, 100 and 800 documents held out,
+    the merged top 10 for topical queries matched a single index 99% of the
+    time. searching a new document's own title is where it shows: 100 held
+    out, 56% reached the top 10 against 90% in a single index. rescaling the
+    overlay's scores by index size helped that and hurt the topical order.
 - **compaction**: the promote watcher, after a successful adoption, deletes
   overlay rows with `indexed_at <=` the adopted manifest's `source_watermark`
   (adopt-then-compact — the crash-safe order; a crash before compaction
@@ -68,11 +71,10 @@ matched 24.6k of 71k docs → one covering-index probe per match → 7–14s).
 unfiltered queries now rank all matches by bm25 INSIDE the fts index
 (posting-list scan, no table probes), and only the top
 `CANDIDATE_PREFILTER_K` (2000) get covering-index probes for the
-recency+policy re-rank. measured: candidate pass 0.229s → 0.088s warm; cold
-"what" 7.4s → 0.7s. trade: recency promotes only within the bm25 top-K on
-unfiltered queries (author/since/platform keep the exhaustive shape). the
-results this displaced for "what" were <1-day-old docs with bm25 ≈ -1.1 —
-barely-relevant mentions that recency had rescued.
+policy flags. measured: candidate pass 0.229s → 0.088s warm; cold "what"
+7.4s → 0.7s. bm25 is the final order, so the top K only has to leave room for
+the rows the policy drops. author/since/platform queries keep the exhaustive
+shape.
 
 ## process isolation + edge (same day)
 

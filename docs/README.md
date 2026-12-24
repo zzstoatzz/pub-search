@@ -66,7 +66,7 @@ the backend handles all of this in the [content extraction](content-extraction.m
 
 | component | off-the-shelf | custom |
 |-----------|---------------|--------|
-| full-text matching | SQLite FTS5 (BM25 ranking, inverted index) | query construction, tokenization rules, recency scoring |
+| full-text matching | SQLite FTS5 (BM25 ranking, inverted index) | query construction, tokenization rules, title weight |
 | vector similarity | Voyage AI (embeddings), turbopuffer (ANN search) | hybrid fusion, result merging, snippet extraction |
 | event ingestion | [zat](https://tangled.sh/@zzstoatzz.io/zat) Jetstream SDK; upstream Sync 1.1 verification | durable cursor, corpus policy, content extraction per platform |
 | data storage | Turso (cloud SQLite), local SQLite replica, R2 (snapshot artifacts) | schema design, snapshot builder + manifest gates, replica adoption |
