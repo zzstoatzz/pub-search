@@ -1,0 +1,83 @@
+#!/usr/bin/env -S uv run --script --quiet
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["httpx"]
+# ///
+"""
+known-item benchmark: search for a document by its own title, see where it lands.
+
+Titles are sampled from a replica snapshot, evenly over old, recent and new
+documents, and only where the title is unique. No user queries are involved.
+Run it against two servers holding the same snapshot, or before and after a
+deploy, to see what a ranking change does. Compare runs with each other: a
+sampled document that the visibility policy hides counts as not found.
+
+Usage:
+    ./scripts/known-item local.db                             # production
+    ./scripts/known-item local.db --url http://localhost:3000
+    ./scripts/known-item local.db --per-era 100 --mode hybrid
+"""
+
+import argparse
+import random
+import sqlite3
+
+import httpx
+
+ERAS = {"before 2023": ("1997", "2023"), "2023 to 2025": ("2023", "2026"), "2026 on": ("2026", "9999")}
+PER_AUTHOR = 5
+TOP = 10
+
+
+def sample(db: sqlite3.Connection, start: str, end: str, count: int, rng: random.Random) -> list[tuple[str, str]]:
+    rows = db.execute(
+        """SELECT uri, did, title FROM documents
+           WHERE created_at >= ? AND created_at < ?
+             AND COALESCE(is_bridgyfed, 0) = 0 AND COALESCE(url_dead, 0) = 0
+             AND title IN (SELECT title FROM documents GROUP BY title HAVING COUNT(*) = 1)
+           ORDER BY uri""",
+        (start, end),
+    ).fetchall()
+    rng.shuffle(rows)
+    picked, per_author = [], {}
+    for uri, did, title in rows:
+        if not 4 <= len(title.split()) <= 14 or per_author.get(did, 0) == PER_AUTHOR:
+            continue
+        per_author[did] = per_author.get(did, 0) + 1
+        picked.append((uri, title))
+        if len(picked) == count:
+            break
+    return picked
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("db", help="a replica snapshot (local.db)")
+    parser.add_argument("--url", default="https://leaflet-search-backend.fly.dev")
+    parser.add_argument("--mode", default="keyword", choices=["keyword", "semantic", "hybrid"])
+    parser.add_argument("--per-era", type=int, default=30)
+    parser.add_argument("--seed", type=int, default=1)
+    args = parser.parse_args()
+
+    db = sqlite3.connect(f"file:{args.db}?mode=ro", uri=True)
+    rng = random.Random(args.seed)
+    with httpx.Client(base_url=args.url, timeout=30) as client:
+        for era, (start, end) in ERAS.items():
+            places = []
+            for uri, title in sample(db, start, end, args.per_era, rng):
+                response = client.get("/search", params={"q": title, "mode": args.mode, "limit": TOP})
+                response.raise_for_status()
+                found = [hit["uri"] for hit in response.json()]
+                places.append(found.index(uri) + 1 if uri in found else None)
+            if not places:
+                print(f"{era:13} no documents")
+                continue
+            hits = [place for place in places if place]
+            print(
+                f"{era:13} n={len(places):<4} first {places.count(1) / len(places):.2f}  "
+                f"top {TOP} {len(hits) / len(places):.2f}  MRR {sum(1 / p for p in hits) / len(places):.2f}"
+            )
+
+
+if __name__ == "__main__":
+    main()
