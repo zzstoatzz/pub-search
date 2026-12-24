@@ -74,8 +74,7 @@ document.querySelector('#run').onclick = async () => {
   document.querySelector('#run').disabled = true;
   results.textContent = ''; passed = failed = 0;
   try {
-    const response = await fetch('/site/atlas.json.gz');
-    const data = await new Response(response.body.pipeThrough(new DecompressionStream('gzip'))).json();
+    const data = await AtlasView.load(fetch('/site/atlas-view.json.gz'));
     points = data.points.map(p => ({...p, x:Math.fround(p.x), y:Math.fround(p.y)}));
     for (const [width,height] of [[390,844],[1280,720]]) {
       log(`${width}×${height}`);

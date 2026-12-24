@@ -30,11 +30,8 @@
     if (!response.ok) throw Error('Map download failed (' + response.status + ').');
     return new Response(response.body.pipeThrough(new DecompressionStream('gzip'))).json();
   }
-  // the columnar view when it is there and sound, otherwise the full atlas.json.gz
   function load(pending) {
-    return (pending || fetch('atlas-view.json.gz')).then(gunzipJson).then(decode).catch(function() {
-      return fetch('atlas.json.gz').then(gunzipJson);
-    });
+    return (pending || fetch('atlas-view.json.gz')).then(gunzipJson).then(decode);
   }
   root.AtlasView = {decode: decode, load: load};
 })(typeof window === 'undefined' ? globalThis : window);

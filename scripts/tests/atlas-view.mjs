@@ -15,7 +15,7 @@ test('columns decode to atlas.json points in the original order',()=>{
 test('coordinates decode to the same doubles the json literals parse to',()=>{
  for(let n=-10000;n<=10000;n+=7) assert.equal(n/10000,JSON.parse((n/10000).toFixed(4)));
 });
-test('a view that is not sound is refused so the page falls back to atlas.json.gz',()=>{
+test('a view that is not sound is refused',()=>{
  const bad=[v=>{v.version=2;},v=>{v.points.title.pop();},v=>{v.points.index=[0,0,1];},v=>{v.points.index=[0,1,3];},v=>{delete v.points.rkey;}];
  for(const change of bad){const v=view();change(v);assert.throws(()=>decode(v));}
  assert.throws(()=>decode(null));

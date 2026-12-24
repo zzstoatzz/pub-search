@@ -64,7 +64,7 @@ def restore(database: Path, snapshot_id: str, output: Path) -> None:
     try:
         atlas_view.write(output / "atlas.json.gz")
     except (KeyError, ValueError):
-        pass  # an archive the view cannot express; the page falls back to atlas.json.gz
+        pass  # an archive the view cannot express; the page cannot open it
 
 
 if __name__ == "__main__":

@@ -23,7 +23,7 @@ document.querySelector('#run').onclick=async()=>{
   clearInterval(timer);log(mode+': ready '+Math.round(performance.now()-start)+'ms; longest main-thread gap '+Math.round(maxGap)+'ms');
  }
  const win=frame.contentWindow,doc=win.document;
- const response=await fetch('/site/atlas.json.gz'),data=await new Response(response.body.pipeThrough(new DecompressionStream('gzip'))).json();
+ const data=await win.AtlasView.load();
  for(const [width,height] of [[390,844],[1280,800]]) {
   frame.width=width;frame.height=height;await wait(100);
   for(const cluster of [data.clusters.fine[0],data.clusters.fine[Math.floor(data.clusters.fine.length/2)]]) {

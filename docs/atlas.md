@@ -21,8 +21,8 @@
 
    > **why 10D and not the 2D coords** — clustering in the display projection turns UMAP's own artifacts (tearing, crowding) into cluster boundaries. Scored against PCA-50 cosine space, which neither projection was fit in, the old 2D clustering gave silhouette **+0.004 coarse / −0.067 fine** — the fine tier was structured *worse than chance*. The 10D space gives **+0.033 / +0.017**. `cluster_selection_method="leaf"` and a corpus-scaled `min_cluster_size` were tested at the same time and both made it worse at our thresholds; neither was adopted.
 6. **labels** — c-TF-IDF over assigned document titles per cluster → 3-term keyword seed, then refined into 2-4 word topic names by `claude-haiku-4-5`. Unassigned titles never contribute. Empty-title groups keep a generic keyword fallback. Requires `ANTHROPIC_API_KEY`; without it the c-TF-IDF keywords ship as-is.
-7. **publication centroids** — documents grouped by `basePath` (2+ docs), enriched with names and covers from the local search snapshot, plus author avatars and Leaflet theme colors. Avatar and theme caches deploy alongside `atlas.json.gz`.
-8. **outputs** `site/atlas.json.gz` (gzipped since 2026-08-25; the raw json crossed cloudflare pages' 25 MiB per-file limit at ~83k docs. the page decompresses via `DecompressionStream`), plus `site/atlas-view.json.gz`: the same documents, clusters and publications re-laid as columns by `scripts/atlas_view.py`, about half the bytes. The page downloads the view (`site/atlas-view.js` decodes it back to the `atlas.json` shape) and falls back to `atlas.json.gz` when the view is missing or unsound; `atlas.json.gz` stays the canonical output that the summary and history scripts read It also writes `site/atlas-authors.json` (`scripts/atlas_authors.py`): for authors whose earliest record key in the map is under 100 days old, the label of the fine cluster holding at least a third of their documents. `/new` shows it as the row's topic.
+7. **publication centroids** — documents grouped by `basePath` (2+ docs), enriched with names and covers from the local search snapshot, plus author avatars and Leaflet theme colors. Avatar and theme caches deploy alongside the map.
+8. **outputs** `site/atlas.json.gz`, the canonical map that the summary and history scripts read, and `site/atlas-view.json.gz`: the same documents, clusters and publications re-laid as columns by `scripts/atlas_view.py`, about half the bytes. Only the view is published; `site/atlas-view.js` decodes it back to the `atlas.json` shape. The Prefect flow archives the canonical file, then removes it from `site/` before deploying, because Cloudflare Pages rejects any file over 25 MiB. A build that cannot write the view fails. It also writes `site/atlas-authors.json` (`scripts/atlas_authors.py`): for authors whose earliest record key in the map is under 100 days old, the label of the fine cluster holding at least a third of their documents. `/new` shows it as the row's topic.
 
 dependencies: `umap-learn`, `hdbscan`, `scikit-learn`, `httpx`, `numpy`, `pydantic-settings`, `anthropic`. Pinned to `numpy<2.2` and python `>=3.12,<3.14` — umap's transitive numba/llvmlite have no wheels outside that window.
 
@@ -149,6 +149,19 @@ Follow the download and validation steps in [frontend.md](frontend.md).
 - **exemplar-seeded labels**: feed the LLM the N documents nearest each centroid instead of c-TF-IDF keywords (sembleverse does this) — untested here
 - **hierarchical clustering**: replace the two-strata (coarse/fine) approach with a proper hierarchy (Ward linkage on HDBSCAN centroids + `cut_tree` at multiple levels) for smooth fractal zoom
 - **event-driven rebuild**: trigger off significant index changes instead of the fixed 6h cron
+
+## payload size (measured 2026-12-24, 241,196 points)
+
+Cloudflare Pages rejects files over 25 MiB, and one such file blocks the deploy.
+
+| file | published | size | 25 MiB reached at |
+|---|---|---|---|
+| `atlas.json.gz` | no | 23.2 MiB | ~260k points |
+| `atlas-view.json.gz` | yes | 13.1 MiB | ~460k points |
+| `atlas-summaries.json.gz` | yes | 19.3 MiB | ~310k points, if topics grow with the corpus |
+
+Source excerpts are nearly all of the summaries file, so it is the next one to
+reach the limit.
 
 ## payload scaling (measured 2026-08-25, 83,584 points)
 

@@ -13,9 +13,9 @@ module.exports = {
   globIgnores: ['sw.js', 'sw-atlas-refresh.js', 'atlas.html', 'workbox-*.js', 'workbox-config.cjs'],
   importScripts: ['sw-atlas-refresh.js'],
   manifestTransforms: [async entries => ({
-    manifest: entries.map(entry => entry.url === 'atlas-summaries.js'
+    manifest: entries.map(entry => ['atlas-summaries.js', 'atlas-view.js'].includes(entry.url)
       ? { ...entry, url: entry.url + '?build=view-2' }
-      : ['atlas.css', 'atlas.js', 'atlas-finder.js', 'atlas-view.js'].includes(entry.url)
+      : ['atlas.css', 'atlas.js', 'atlas-finder.js'].includes(entry.url)
       ? { ...entry, url: entry.url + '?build=view-1' } : entry),
     warnings: [],
   })],
@@ -33,12 +33,12 @@ module.exports = {
       options: { cacheName: 'atlas-page', networkTimeoutSeconds: 10, expiration: { maxEntries: 4 } },
     },
     {
-      urlPattern: /\/atlas(-view)?\.json\.gz$/,
+      urlPattern: /\/atlas-view\.json\.gz$/,
       handler: 'NetworkFirst',
       options: { cacheName: 'atlas-map', networkTimeoutSeconds: 10, expiration: { maxEntries: 2 } },
     },
     {
-      // atlas datasets are big (atlas.json ~7MB) and rebuilt every 6h — serve
+      // auxiliary atlas datasets are rebuilt every 6h with the map — serve
       // cached instantly, refresh in the background
       urlPattern: /\/atlas(-mini|-authors|-avatar-cache|-theme-cache)\.json(\.gz)?$/,
       handler: 'StaleWhileRevalidate',

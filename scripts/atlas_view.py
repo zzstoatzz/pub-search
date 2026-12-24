@@ -3,7 +3,8 @@
 Same documents, clusters and publications, about half the bytes. Points are
 grouped by uri so one author's titles and paths sit together for gzip, and
 `index` restores the map's original order. site/atlas-view.js decodes it back
-to the atlas.json shape; atlas.json.gz stays the canonical build output.
+to the atlas.json shape. atlas.json.gz stays the canonical build output, but
+only this file is published.
 """
 from __future__ import annotations
 

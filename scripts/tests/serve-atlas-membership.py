@@ -4,10 +4,14 @@ from urllib.parse import parse_qs, urlsplit
 import json
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import sys
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+import atlas_view
+
 POINTS = [
-    {"x": x, "y": 0, "uri": f"at://fixture/{i}", "title": title,
+    {"x": x, "y": 0, "uri": f"at://did:plc:fixture/site.standard.document/{i}", "title": title,
      "platform": "other", "basePath": "example.com", "path": f"/{i}",
      "clusterCoarse": 0 if i < 2 else -1,
      "clusterFine": 65535 if i < 2 else -1}
@@ -16,7 +20,7 @@ POINTS = [
         (0.030, "AI and friendship"), (0.045, "unassigned essay"),
     ])
 ]
-DATA = gzip.compress(json.dumps({
+DATA = gzip.compress(json.dumps(atlas_view.encode({
     "points": POINTS,
     "clusters": {
         "coarse": [{"id": 0, "label": "AI agents", "cx": 0.0075, "cy": 0, "count": 2}],
@@ -25,7 +29,7 @@ DATA = gzip.compress(json.dumps({
     },
     "publications": [],
     "meta": {"membershipVersion": 1, "nDocuments": 4},
-}).encode())
+})).encode())
 PAGE = b'''<!doctype html><html><head><meta charset="utf-8"><title>Atlas membership regression</title></head><body>
 <pre id="result">Checking actual WebGL renderer...</pre>
 <iframe src="/site/atlas.html?x=0.0225&y=0&z=30" style="width:1280px;height:720px;border:0"></iframe>
@@ -42,6 +46,8 @@ const timer = setInterval(() => {
     }
     const state = win.atlas._debug();
     if (state.animating) return;
+    // connection lines are built in idle time after the map loads
+    if (!state.connectionVertexCount && Date.now() < deadline) return;
     const check = (value, message) => { if (!value) throw Error(message); };
     check(state.connectionVertexCount === 2, 'Only the assigned pair should have a connection');
     check(win.atlas._debug(0).membership.fine === 65535, 'High cluster ID must survive');
@@ -92,9 +98,6 @@ class Handler(SimpleHTTPRequestHandler):
         elif path == "/":
             body, kind = PAGE, "text/html"
         elif path == "/site/atlas-view.json.gz":
-            self.send_error(404)
-            return
-        elif path == "/site/atlas.json.gz":
             body, kind = DATA, "application/gzip"
         elif path.startswith("/api/"):
             body, kind = b'[]', "application/json"

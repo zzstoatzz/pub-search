@@ -12,16 +12,18 @@ The script publishes Atlas datasets from disk, so refresh them from production
 before deploying. Run from the repository root and stop if any download fails:
 
 ```sh
-for f in atlas.json.gz atlas-view.json.gz atlas-authors.json atlas-mini.json atlas-avatar-cache.json atlas-theme-cache.json atlas-summaries.json.gz atlas-summaries-lite.json; do
+rm -f site/atlas.json.gz
+for f in atlas-view.json.gz atlas-authors.json atlas-mini.json atlas-avatar-cache.json atlas-theme-cache.json atlas-summaries.json.gz atlas-summaries-lite.json; do
   curl -fsSo "site/$f" "https://pub-search.waow.tech/$f" || exit 1
 done
-gzip -t site/atlas{,-view,-summaries}.json.gz || exit 1
+gzip -t site/atlas-{view,summaries}.json.gz || exit 1
 grep -q '"authors"' site/atlas-authors.json || exit 1
 rm -f site/atlas-summaries.json
 site/deploy.sh
 ```
 
-The dataset is `atlas.json.gz`; `/atlas.json` can return the SPA HTML fallback.
+The published map is `atlas-view.json.gz`. `atlas.json.gz` is a build input kept in
+the HeavyPad archive; it is not published, and its URL returns the SPA HTML fallback.
 Verify the published site and Atlas after deployment.
 
 Atlas generator changes are picked up by the next scheduled

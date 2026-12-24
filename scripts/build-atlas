@@ -828,22 +828,15 @@ def main():
 
     validate_memberships(output)
 
-    # gzipped only: the raw json outgrew cloudflare pages' 25 MiB per-file
-    # limit (83k points), so the site ships atlas.json.gz and the client
-    # decompresses via DecompressionStream. mtime=0 keeps the output
-    # byte-identical for identical content.
+    # the canonical map, read by the summary and history scripts and not
+    # published. mtime=0 keeps the output byte-identical for identical content.
     out_path = Path(str(args.output) + ".gz" if not str(args.output).endswith(".gz") else args.output)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     raw = json.dumps(output, separators=(",", ":")).encode()
     out_path.write_bytes(gzip.compress(raw, mtime=0))
-    # the page's smaller download; without it the page falls back to out_path
-    view_path = out_path.with_name(atlas_view.NAME)
-    try:
-        atlas_view.write(out_path)
-        log(f"wrote {view_path} ({view_path.stat().st_size / 1024:.0f} KB gz)")
-    except Exception as exc:
-        view_path.unlink(missing_ok=True)
-        log(f"warning: atlas view not written ({type(exc).__name__}: {exc})")
+    # the page's only copy of the map, so a failure here fails the build
+    view_path = atlas_view.write(out_path)
+    log(f"wrote {view_path} ({view_path.stat().st_size / 1024:.0f} KB gz)")
     # topic labels for /new; without it the page shows none
     authors_path = out_path.with_name(atlas_authors.NAME)
     try:
