@@ -79,12 +79,12 @@ pub fn init(io: Io) void {
 
     if (api_key != null) {
         // pre-format URL paths
-        upsert_url = std.fmt.bufPrint(&upsert_url_buf, "{s}{s}", .{ API_BASE, namespace }) catch {
+        upsert_url = mem.print(&upsert_url_buf, "{s}{s}", .{ API_BASE, namespace }) catch {
             logfire.err("tpuf: namespace too long", .{});
             api_key = null;
             return;
         };
-        query_url = std.fmt.bufPrint(&query_url_buf, "{s}{s}/query", .{ API_BASE, namespace }) catch {
+        query_url = mem.print(&query_url_buf, "{s}{s}/query", .{ API_BASE, namespace }) catch {
             logfire.err("tpuf: namespace too long", .{});
             api_key = null;
             return;
@@ -154,7 +154,7 @@ pub fn embedQuery(allocator: Allocator, text: []const u8) ![]f32 {
     defer http_client.deinit();
 
     var auth_buf: [256]u8 = undefined;
-    const auth = std.fmt.bufPrint(&auth_buf, "Bearer {s}", .{vk}) catch
+    const auth = mem.print(&auth_buf, "Bearer {s}", .{vk}) catch
         return error.AuthTooLong;
 
     var response_body: std.Io.Writer.Allocating = .init(allocator);
@@ -588,7 +588,7 @@ fn doRequest(allocator: Allocator, key: []const u8, url: []const u8, body: []con
     defer client.deinit();
 
     var auth_buf: [256]u8 = undefined;
-    const auth = std.fmt.bufPrint(&auth_buf, "Bearer {s}", .{key}) catch
+    const auth = mem.print(&auth_buf, "Bearer {s}", .{key}) catch
         return error.AuthTooLong;
 
     var response_body: std.Io.Writer.Allocating = .init(allocator);

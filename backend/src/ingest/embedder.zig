@@ -192,7 +192,7 @@ fn processNextBatch(allocator: Allocator, api_key: []const u8, io: Io) !usize {
     const yd = epoch.getEpochDay().calculateYearDay();
     const md = yd.calculateMonthDay();
     var ts_buf: [20]u8 = undefined;
-    const ts = std.fmt.bufPrint(&ts_buf, "{d:0>4}-{d:0>2}-{d:0>2}T{d:0>2}:{d:0>2}:{d:0>2}", .{
+    const ts = mem.print(&ts_buf, "{d:0>4}-{d:0>2}-{d:0>2}T{d:0>2}:{d:0>2}:{d:0>2}", .{
         yd.year,               md.month.numeric(),       @as(u32, md.day_index) + 1,
         day.getHoursIntoDay(), day.getMinutesIntoHour(), day.getSecondsIntoMinute(),
     }) catch "1970-01-01T00:00:00";
@@ -249,11 +249,11 @@ fn sanitizeUtf8(text: []u8) void {
             continue;
         }
         // validate the full sequence
-        _ = std.unicode.utf8Decode(text[i..][0..len]) catch {
+        if (!std.unicode.utf8ValidateSlice(text[i..][0..len])) {
             text[i] = ' '; // replace invalid sequence start
             i += 1;
             continue;
-        };
+        }
         i += len;
     }
 }
@@ -273,7 +273,7 @@ fn callVoyageApi(allocator: Allocator, api_key: []const u8, docs: []const DocToE
 
     // prepare auth header
     var auth_buf: [256]u8 = undefined;
-    const auth = std.fmt.bufPrint(&auth_buf, "Bearer {s}", .{api_key}) catch
+    const auth = mem.print(&auth_buf, "Bearer {s}", .{api_key}) catch
         return error.AuthTooLong;
 
     // make request

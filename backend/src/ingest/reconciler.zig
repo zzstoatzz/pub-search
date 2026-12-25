@@ -84,11 +84,11 @@ fn parseAtUri(uri: []const u8) ?UriParts {
     if (!mem.startsWith(u8, uri, prefix)) return null;
     const rest = uri[prefix.len..];
 
-    const first_slash = mem.indexOf(u8, rest, "/") orelse return null;
+    const first_slash = mem.find(u8, rest, "/") orelse return null;
     const did = rest[0..first_slash];
     const after_did = rest[first_slash + 1 ..];
 
-    const second_slash = mem.indexOf(u8, after_did, "/") orelse return null;
+    const second_slash = mem.find(u8, after_did, "/") orelse return null;
     const collection = after_did[0..second_slash];
     const rkey = after_did[second_slash + 1 ..];
 
@@ -271,7 +271,7 @@ fn checkWorker(ctx: *CheckCtx) void {
             continue;
         };
 
-        if (std.mem.indexOf(u8, pds, "brid.gy") != null) {
+        if (std.mem.find(u8, pds, "brid.gy") != null) {
             ctx.outcomes[i] = .bridgy;
             continue;
         }
@@ -331,10 +331,10 @@ fn runCycle(allocator: Allocator, pds_cache: *std.StringHashMap([]const u8), las
     const io = global_io.?;
 
     var batch_buf: [20]u8 = undefined;
-    const batch = try std.fmt.bufPrint(&batch_buf, "{d}", .{batch_size});
+    const batch = try mem.print(&batch_buf, "{d}", .{batch_size});
     const now_s: i64 = @intCast(@divFloor(Io.Timestamp.now(global_io.?, .real).nanoseconds, std.time.ns_per_s));
     var now_buf: [20]u8 = undefined;
-    const now = try std.fmt.bufPrint(&now_buf, "{d}", .{now_s});
+    const now = try mem.print(&now_buf, "{d}", .{now_s});
     var result = try client.query(QUEUE_SQL, &.{ now, batch });
     defer result.deinit();
 
@@ -538,21 +538,21 @@ fn retryDelay(failures: i64) i64 {
 
 fn deferVerification(client: *db.Client, doc: DocInfo, now: i64) !void {
     var buf: [20]u8 = undefined;
-    const next = try std.fmt.bufPrint(&buf, "{d}", .{now + retryDelay(doc.failures)});
+    const next = try mem.print(&buf, "{d}", .{now + retryDelay(doc.failures)});
     try client.exec(RETRY_SQL, &.{ next, doc.uri });
 }
 
 fn updateVerifiedAt(client: *db.Client, uri: []const u8, now_s: i64) !void {
     const now = formatTimestamp(now_s);
     var buf: [20]u8 = undefined;
-    const next = try std.fmt.bufPrint(&buf, "{d}", .{now_s + @as(i64, @intCast(getReverifyDays())) * 86400});
+    const next = try mem.print(&buf, "{d}", .{now_s + @as(i64, @intCast(getReverifyDays())) * 86400});
     try client.exec(VERIFIED_SQL, &.{ now.slice(), next, uri });
 }
 
 fn markBridgyfed(client: *db.Client, uri: []const u8, now_s: i64) !void {
     const now = formatTimestamp(now_s);
     var buf: [20]u8 = undefined;
-    const next = try std.fmt.bufPrint(&buf, "{d}", .{now_s + @as(i64, @intCast(getReverifyDays())) * 86400});
+    const next = try mem.print(&buf, "{d}", .{now_s + @as(i64, @intCast(getReverifyDays())) * 86400});
     try client.exec(
         "UPDATE documents SET is_bridgyfed = '1', reconcile_after = ?, reconcile_failures = 0, indexed_at = ? WHERE uri = ?",
         &.{ next, now.slice(), uri },
@@ -635,12 +635,12 @@ fn checkDocUrl(allocator: Allocator, url: []const u8, last_head_ns: *std.StringH
 /// Returns null for malformed input. Strips userinfo / port to normalize the
 /// throttle key (so "example.com:443" and "example.com" share a bucket).
 fn extractHost(url: []const u8) ?[]const u8 {
-    const scheme_end = mem.indexOf(u8, url, "://") orelse return null;
+    const scheme_end = mem.find(u8, url, "://") orelse return null;
     const after_scheme = url[scheme_end + 3 ..];
-    const path_start = mem.indexOfAny(u8, after_scheme, "/?#") orelse after_scheme.len;
+    const path_start = mem.findAny(u8, after_scheme, "/?#") orelse after_scheme.len;
     var host = after_scheme[0..path_start];
-    if (mem.indexOfScalar(u8, host, '@')) |at_idx| host = host[at_idx + 1 ..];
-    if (mem.indexOfScalar(u8, host, ':')) |colon_idx| host = host[0..colon_idx];
+    if (mem.findScalar(u8, host, '@')) |at_idx| host = host[at_idx + 1 ..];
+    if (mem.findScalar(u8, host, ':')) |colon_idx| host = host[0..colon_idx];
     if (host.len == 0) return null;
     return host;
 }
@@ -662,7 +662,7 @@ fn formatTimestamp(ts: i64) TimestampBuf {
     const yd = epoch.getEpochDay().calculateYearDay();
     const md = yd.calculateMonthDay();
     var result: TimestampBuf = undefined;
-    const formatted = std.fmt.bufPrint(&result.buf, "{d:0>4}-{d:0>2}-{d:0>2}T{d:0>2}:{d:0>2}:{d:0>2}", .{
+    const formatted = mem.print(&result.buf, "{d:0>4}-{d:0>2}-{d:0>2}T{d:0>2}:{d:0>2}:{d:0>2}", .{
         yd.year,               md.month.numeric(),       @as(u32, md.day_index) + 1,
         day.getHoursIntoDay(), day.getMinutesIntoHour(), day.getSecondsIntoMinute(),
     }) catch {
@@ -682,7 +682,7 @@ fn checkRecord(allocator: Allocator, pds: []const u8, did: []const u8, collectio
 
     // build URL: {pds}/xrpc/com.atproto.repo.getRecord?repo={did}&collection={collection}&rkey={rkey}
     var url_buf: [512]u8 = undefined;
-    const url = std.fmt.bufPrint(&url_buf, "{s}/xrpc/com.atproto.repo.getRecord?repo={s}&collection={s}&rkey={s}", .{ pds, did, collection, rkey }) catch {
+    const url = mem.print(&url_buf, "{s}/xrpc/com.atproto.repo.getRecord?repo={s}&collection={s}&rkey={s}", .{ pds, did, collection, rkey }) catch {
         return .error_skip;
     };
 
@@ -697,9 +697,12 @@ fn checkRecord(allocator: Allocator, pds: []const u8, did: []const u8, collectio
         .method = .GET,
         .response_writer = &response_body.writer,
     }, getHttpTimeoutSecs()) catch |err| {
-        if (err == error.RequestTimeout) {
-            logfire.warn("reconcile: PDS check timed out for {s}", .{did});
-            logfire.counter("reconcile.pds_timeout", 1);
+        switch (err) {
+            error.RequestTimeout => {
+                logfire.warn("reconcile: PDS check timed out for {s}", .{did});
+                logfire.counter("reconcile.pds_timeout", 1);
+            },
+            else => {},
         }
         // A timeout is NOT evidence the record is gone — leave verified_at
         // alone so the document is retried, and never delete on a hang.
@@ -722,7 +725,7 @@ fn recordStatus(allocator: Allocator, status: u10, body: []const u8) RecordStatu
 
 fn resolvePdsHttp(allocator: Allocator, did: []const u8) ?[]const u8 {
     var url_buf: [256]u8 = undefined;
-    const url = std.fmt.bufPrint(&url_buf, "https://plc.directory/{s}", .{did}) catch return null;
+    const url = mem.print(&url_buf, "https://plc.directory/{s}", .{did}) catch return null;
 
     var http_client: http.Client = .{ .allocator = allocator, .io = global_io.? };
     defer http_client.deinit();
@@ -736,7 +739,10 @@ fn resolvePdsHttp(allocator: Allocator, did: []const u8) ?[]const u8 {
         .response_writer = &response_body.writer,
     }, getHttpTimeoutSecs()) catch |err| {
         logfire.warn("reconcile: PLC lookup failed for {s}: {s}", .{ did, @errorName(err) });
-        if (err == error.RequestTimeout) logfire.counter("reconcile.plc_timeout", 1);
+        switch (err) {
+            error.RequestTimeout => logfire.counter("reconcile.plc_timeout", 1),
+            else => {},
+        }
         return null;
     };
 
@@ -891,8 +897,8 @@ test "failed oldest records leave room for healthy records and retry state survi
         defer rows.deinit();
         var indexed = false;
         while (try rows.next()) |r| {
-            if (mem.indexOf(u8, r.text(3), "idx_documents_reconcile_after") != null) indexed = true;
-            try testing.expect(mem.indexOf(u8, r.text(3), "TEMP B-TREE") == null);
+            if (mem.find(u8, r.text(3), "idx_documents_reconcile_after") != null) indexed = true;
+            try testing.expect(mem.find(u8, r.text(3), "TEMP B-TREE") == null);
         }
         try testing.expect(indexed);
     }

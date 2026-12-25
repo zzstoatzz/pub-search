@@ -8,7 +8,6 @@ const std = @import("std");
 const Io = std.Io;
 const zqlite = @import("zqlite");
 const logfire = @import("logfire");
-const Allocator = std.mem.Allocator;
 const Client = @import("Client.zig");
 const LocalDb = @import("LocalDb.zig");
 const policy = @import("../policy.zig");

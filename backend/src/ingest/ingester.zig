@@ -88,13 +88,6 @@ pub const IngesterRecord = struct {
     }
 };
 
-/// Leaflet publication fields
-const LeafletPublication = struct {
-    name: []const u8,
-    description: ?[]const u8 = null,
-    base_path: ?[]const u8 = null,
-};
-
 /// Shared record dispatch: both wire protocols (/channel frames and jetstream
 /// events) normalize into an IngesterRecord + optional inner record value and
 /// land here, so the two ingest sources index identically by construction.
@@ -165,13 +158,11 @@ pub fn dispatchRecord(allocator: Allocator, io: Io, rec: IngesterRecord, inner: 
 
 fn processDocument(allocator: Allocator, io: Io, uri: []const u8, did: []const u8, rkey: []const u8, record: json.ObjectMap, collection: []const u8, source_cid: ?[]const u8) !void {
     var doc = extractor.extractDocument(allocator, record, collection) catch |err| {
-        if (err == error.MissingTitle) {
-            telemetry.recordDrop(.missing_title);
-        } else if (err == error.NoContent) {
-            telemetry.recordDrop(.no_content);
-        } else {
-            telemetry.recordDrop(.extraction_error);
-        }
+        telemetry.recordDrop(switch (err) {
+            error.MissingTitle => .missing_title,
+            error.NoContent => .no_content,
+            else => .extraction_error,
+        });
         return;
     };
     defer doc.deinit();
@@ -235,7 +226,7 @@ fn hydrateBlobPages(allocator: Allocator, io: Io, did: []const u8, doc: *extract
     if (!mem.startsWith(u8, pds, "https://")) return error.InsecurePds;
 
     var url_buf: [768]u8 = undefined;
-    const url = std.fmt.bufPrint(
+    const url = mem.print(
         &url_buf,
         "{s}/xrpc/com.atproto.sync.getBlob?did={s}&cid={s}",
         .{ pds, did, cid },
@@ -267,7 +258,7 @@ fn hydrateBlobPages(allocator: Allocator, io: Io, did: []const u8, doc: *extract
 
     const old = doc.content;
     doc.content = if (old.len > 0)
-        try std.fmt.allocPrint(allocator, "{s} {s}", .{ old, pages_text })
+        try allocator.print("{s} {s}", .{ old, pages_text })
     else
         try allocator.dupe(u8, pages_text);
     allocator.free(old);
@@ -360,7 +351,7 @@ fn tidToIso(buf: []u8, rkey: []const u8) ?[]const u8 {
     const yd = es.getEpochDay().calculateYearDay();
     const md = yd.calculateMonthDay();
     const ds = es.getDaySeconds();
-    return std.fmt.bufPrint(buf, "{d:0>4}-{d:0>2}-{d:0>2}T{d:0>2}:{d:0>2}:{d:0>2}Z", .{
+    return mem.print(buf, "{d:0>4}-{d:0>2}-{d:0>2}T{d:0>2}:{d:0>2}:{d:0>2}Z", .{
         yd.year,              md.month.numeric(),      md.day_index + 1,
         ds.getHoursIntoDay(), ds.getMinutesIntoHour(), ds.getSecondsIntoMinute(),
     }) catch null;
@@ -417,7 +408,7 @@ fn fetchRecord(
     if (!mem.startsWith(u8, pds, "https://")) return error.InsecurePds;
 
     var url_buf: [768]u8 = undefined;
-    const url = std.fmt.bufPrint(
+    const url = mem.print(
         &url_buf,
         "{s}/xrpc/com.atproto.repo.getRecord?repo={s}&collection={s}&rkey={s}",
         .{ pds, did, collection, rkey },
@@ -678,9 +669,9 @@ fn listRecords(
 ) ![]u8 {
     var url_buf: [768]u8 = undefined;
     const url = if (cursor) |c|
-        std.fmt.bufPrint(&url_buf, "{s}/xrpc/com.atproto.repo.listRecords?repo={s}&collection={s}&limit=100&cursor={s}", .{ pds, did, collection, c }) catch return error.UrlTooLong
+        mem.print(&url_buf, "{s}/xrpc/com.atproto.repo.listRecords?repo={s}&collection={s}&limit=100&cursor={s}", .{ pds, did, collection, c }) catch return error.UrlTooLong
     else
-        std.fmt.bufPrint(&url_buf, "{s}/xrpc/com.atproto.repo.listRecords?repo={s}&collection={s}&limit=100", .{ pds, did, collection }) catch return error.UrlTooLong;
+        mem.print(&url_buf, "{s}/xrpc/com.atproto.repo.listRecords?repo={s}&collection={s}&limit=100", .{ pds, did, collection }) catch return error.UrlTooLong;
 
     var http_client: http.Client = .{ .allocator = allocator, .io = io };
     defer http_client.deinit();
@@ -701,7 +692,7 @@ fn listRecords(
 /// Resolve a DID to its PDS endpoint via plc.directory. Caller owns the result.
 pub fn resolvePds(allocator: Allocator, io: Io, did: []const u8) ![]u8 {
     var url_buf: [256]u8 = undefined;
-    const url = std.fmt.bufPrint(&url_buf, "https://plc.directory/{s}", .{did}) catch return error.UrlTooLong;
+    const url = mem.print(&url_buf, "https://plc.directory/{s}", .{did}) catch return error.UrlTooLong;
 
     var http_client: http.Client = .{ .allocator = allocator, .io = io };
     defer http_client.deinit();
@@ -738,9 +729,9 @@ pub fn resolvePds(allocator: Allocator, io: Io, did: []const u8) ![]u8 {
 /// Host-match a PDS endpoint against brid.gy (mirrors ingester/src/verifier.zig).
 pub fn isBridgyPds(endpoint: []const u8) bool {
     var host = endpoint;
-    if (mem.indexOf(u8, host, "://")) |i| host = host[i + 3 ..];
-    if (mem.indexOfScalar(u8, host, '/')) |i| host = host[0..i];
-    if (mem.indexOfScalar(u8, host, ':')) |i| host = host[0..i];
+    if (mem.find(u8, host, "://")) |i| host = host[i + 3 ..];
+    if (mem.findScalar(u8, host, '/')) |i| host = host[0..i];
+    if (mem.findScalar(u8, host, ':')) |i| host = host[0..i];
     return mem.eql(u8, host, "brid.gy") or mem.endsWith(u8, host, ".brid.gy");
 }
 
@@ -789,7 +780,7 @@ test "pckt sidecar exposes the referenced publication uri" {
 
 /// Last path segment of an AT-URI ("at://did/collection/rkey" → "rkey").
 fn rkeyFromUri(uri: []const u8) ?[]const u8 {
-    const last_slash = mem.lastIndexOfScalar(u8, uri, '/') orelse return null;
+    const last_slash = mem.findScalarLast(u8, uri, '/') orelse return null;
     const rkey = uri[last_slash + 1 ..];
     return if (rkey.len == 0) null else rkey;
 }
@@ -812,7 +803,7 @@ fn stripUrlScheme(url: ?[]const u8) ?[]const u8 {
     // fragments are client-side routes, never part of the base: a publication
     // url like https://zat.dev/#devlog/index would otherwise bake "#devlog/…"
     // into base_path and every derived doc link becomes a broken SPA route
-    if (mem.indexOfScalar(u8, without_scheme, '#')) |hash|
+    if (mem.findScalar(u8, without_scheme, '#')) |hash|
         without_scheme = without_scheme[0..hash];
     // strip trailing slash to avoid double-slash when combined with path
     if (without_scheme.len > 1 and without_scheme[without_scheme.len - 1] == '/')

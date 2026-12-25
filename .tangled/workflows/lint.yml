@@ -1,0 +1,15 @@
+when:
+  - event: ["push", "pull_request"]
+    branch: main
+
+engine: nixery
+
+dependencies:
+  nixpkgs/nixpkgs-unstable:
+    - git
+    - prek
+    - zig_0_17
+
+steps:
+  - name: zig fmt and tidy
+    command: prek run -a --show-diff-on-failure

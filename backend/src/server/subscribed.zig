@@ -160,7 +160,7 @@ pub fn fetch(alloc: Allocator, view: View, window: Window) ![]const u8 {
             for (res.rows) |row| {
                 const r = PublicationsQuery.fromRow(row, PubRow);
                 const url = if (r.base_path.len > 0)
-                    try std.fmt.allocPrint(alloc, "https://{s}", .{r.base_path})
+                    try alloc.print("https://{s}", .{r.base_path})
                 else
                     "";
                 try jw.write(PubJsonRow{

@@ -186,7 +186,7 @@ pub fn flushToTurso() void {
     for (pending[0..n]) |p| {
         const ep_name = @tagName(@as(Endpoint, @fromBackingInt(@intCast(p.ep))));
         var buf: [384]u8 = undefined;
-        const sql = std.fmt.bufPrint(
+        const sql = std.mem.print(
             &buf,
             "INSERT INTO traffic_hourly (hour, endpoint, count, sum_us, max_us) VALUES ({d}, '{s}', {d}, {d}, {d}) ON CONFLICT(hour, endpoint) DO UPDATE SET count=excluded.count, sum_us=excluded.sum_us, max_us=excluded.max_us",
             .{ p.hour, ep_name, p.b.count, p.b.sum_us, p.b.max_us },
@@ -204,7 +204,7 @@ pub fn loadFromTurso() void {
 
     const cutoff = getCurrentHour() - @as(i64, HOURS_TO_KEEP) * 3600;
     var sql_buf: [128]u8 = undefined;
-    const sql = std.fmt.bufPrint(&sql_buf, "SELECT hour, endpoint, count, sum_us, max_us FROM traffic_hourly WHERE hour >= {d}", .{cutoff}) catch return;
+    const sql = std.mem.print(&sql_buf, "SELECT hour, endpoint, count, sum_us, max_us FROM traffic_hourly WHERE hour >= {d}", .{cutoff}) catch return;
     var res = c.queryRuntime(sql, &.{}) catch |err| {
         logfire.warn("timing: loadFromTurso failed: {s}", .{@errorName(err)});
         return;

@@ -127,7 +127,7 @@ fn writeFile(io: Io, path: []const u8, content: []const u8) !void {
 }
 
 fn unlinkZ(allocator: Allocator, path: []const u8) void {
-    const z = std.fmt.allocPrintSentinel(allocator, "{s}", .{path}, 0) catch return;
+    const z = allocator.printSentinel("{s}", .{path}, 0) catch return;
     defer allocator.free(z);
     _ = std.c.unlink(z.ptr);
 }
@@ -302,8 +302,8 @@ fn checkOnce(allocator: Allocator, io: Io) !void {
 
     // 3. already current or already staged?
     const live = localDbPath();
-    const live_sidecar = try std.fmt.allocPrint(arena, "{s}.manifest.json", .{live});
-    const staged_sidecar = try std.fmt.allocPrint(arena, "{s}.new.manifest.json", .{live});
+    const live_sidecar = try arena.print("{s}.manifest.json", .{live});
+    const staged_sidecar = try arena.print("{s}.new.manifest.json", .{live});
     const live_info = readSidecar(arena, io, live_sidecar);
     if (std.mem.eql(u8, live_info.buildId(), m.build_id)) return;
     const staged_info = readSidecar(arena, io, staged_sidecar);
@@ -332,12 +332,12 @@ fn checkOnce(allocator: Allocator, io: Io) !void {
 
     // 4. download to .part on the volume (same filesystem as live — the
     //    final rename must be atomic)
-    const part_path = try std.fmt.allocPrint(arena, "{s}.part", .{live});
+    const part_path = try arena.print("{s}.part", .{live});
     unlinkZ(arena, part_path); // stale partials from prior failed attempts
 
     // the volume holds live + .prev + .part at peak; a download that cannot
     // fit fails inside rclone, whose stderr never reaches logfire
-    const volume_dir = try std.fmt.allocPrintSentinel(arena, "{s}", .{std.fs.path.dirname(live) orelse "."}, 0);
+    const volume_dir = try arena.printSentinel("{s}", .{std.Io.Dir.path.dirname(live) orelse "."}, 0);
     if (freeBytes(volume_dir.ptr)) |free| {
         if (!fitsOnDisk(m.byte_size, free)) {
             logfire.err("promote: GATE FAIL disk space: build {s} needs {d}MB plus {d}MB headroom in {s}, {d}MB free — extend the volume", .{
@@ -351,7 +351,7 @@ fn checkOnce(allocator: Allocator, io: Io) !void {
 
     // keep the candidate out of the page cache for the whole staging run
     // (download, sha256, quick_check) — see CacheShedder
-    const part_z = try std.fmt.allocPrintSentinel(arena, "{s}", .{part_path}, 0);
+    const part_z = try arena.printSentinel("{s}", .{part_path}, 0);
     var shedder: CacheShedder = .{ .io = io, .path_z = part_z };
     shedder.start();
     defer shedder.finish();
@@ -378,13 +378,13 @@ fn checkOnce(allocator: Allocator, io: Io) !void {
     // 7. stage atomically: sidecar first, then the rename that makes it real
     try writeFile(io, staged_sidecar, manifest_bytes);
     {
-        const new_z = try std.fmt.allocPrintSentinel(arena, "{s}.new", .{live}, 0);
+        const new_z = try arena.printSentinel("{s}.new", .{live}, 0);
         if (std.c.rename(part_z.ptr, new_z.ptr) != 0) return error.StageRenameFailed;
     }
     // the read-only verify left .part-wal/-shm behind; the .part is renamed
     // away, so they're pure litter
     inline for (.{ "-wal", "-shm" }) |suffix| {
-        const aux = try std.fmt.allocPrint(arena, "{s}{s}", .{ part_path, suffix });
+        const aux = try arena.print("{s}{s}", .{ part_path, suffix });
         unlinkZ(arena, aux);
     }
 
@@ -439,7 +439,7 @@ pub fn startBootWarm(io: Io) void {
 /// squatting on RAM the serving snapshot needs.
 fn dropPrevFromCache(arena: Allocator, io: Io, live: []const u8) void {
     if (builtin.os.tag != .linux) return;
-    const prev_path = std.fmt.allocPrint(arena, "{s}.prev", .{live}) catch return;
+    const prev_path = arena.print("{s}.prev", .{live}) catch return;
     const file = Io.Dir.openFileAbsolute(io, prev_path, .{}) catch return;
     defer file.close(io);
     _ = std.os.linux.fadvise(file.handle, 0, 0, std.os.linux.POSIX_FADV.DONTNEED);
@@ -551,7 +551,7 @@ fn warmQuery(conn: zqlite.Conn, comptime sql: []const u8, total: *u64, budget: u
 }
 
 fn columnCount(comptime sql: []const u8) usize {
-    const from = std.mem.indexOf(u8, sql, " FROM ").?;
+    const from = std.mem.find(u8, sql, " FROM ").?;
     return std.mem.count(u8, sql[0..from], ",") + 1;
 }
 
@@ -566,7 +566,7 @@ fn downloadBwlimit() []const u8 {
 /// the semantic gates (banned/bridgy zero, platforms present, FTS answers)
 /// catch what byte equality can't: a faithfully-delivered bad build.
 fn verifySnapshot(arena: Allocator, path: []const u8, m: Manifest) !void {
-    const path_z = try std.fmt.allocPrintSentinel(arena, "{s}", .{path}, 0);
+    const path_z = try arena.printSentinel("{s}", .{path}, 0);
     const conn = zqlite.open(path_z.ptr, zqlite.OpenFlags.ReadOnly) catch return error.OpenGate;
     defer conn.close();
 

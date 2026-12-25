@@ -154,7 +154,7 @@ fn nowIso8601(io: Io, buf: *[32]u8) []const u8 {
     const day = epoch.getDaySeconds();
     const yd = epoch.getEpochDay().calculateYearDay();
     const md = yd.calculateMonthDay();
-    return std.fmt.bufPrint(buf, "{d:0>4}-{d:0>2}-{d:0>2}T{d:0>2}:{d:0>2}:{d:0>2}.000Z", .{
+    return std.mem.print(buf, "{d:0>4}-{d:0>2}-{d:0>2}T{d:0>2}:{d:0>2}:{d:0>2}.000Z", .{
         yd.year,               md.month.numeric(),       md.day_index + 1,
         day.getHoursIntoDay(), day.getMinutesIntoHour(), day.getSecondsIntoMinute(),
     }) catch "1970-01-01T00:00:00.000Z";

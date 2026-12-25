@@ -181,7 +181,7 @@ pub const Server = struct {
         url: []const u8,
     ) void {
         // split path and query
-        const qmark = std.mem.indexOfScalar(u8, url, '?');
+        const qmark = std.mem.findScalar(u8, url, '?');
         const path = url[0..(qmark orelse url.len)];
         const query = if (qmark) |q| url[q + 1 ..] else "";
 
@@ -310,7 +310,7 @@ pub fn Handler(comptime ServerT: type) type {
 
 fn httpRespond(conn: *websocket.Conn, status: []const u8, content_type: []const u8, body: []const u8) void {
     var buf: [512]u8 = undefined;
-    const header = std.fmt.bufPrint(&buf, "HTTP/1.1 {s}\r\nContent-Type: {s}\r\nContent-Length: {d}\r\nAccess-Control-Allow-Origin: *\r\n\r\n", .{
+    const header = std.mem.print(&buf, "HTTP/1.1 {s}\r\nContent-Type: {s}\r\nContent-Length: {d}\r\nAccess-Control-Allow-Origin: *\r\n\r\n", .{
         status, content_type, body.len,
     }) catch return;
     conn.writeFramed(header) catch return;
@@ -352,7 +352,7 @@ fn collectListParam(allocator: Allocator, query: []const u8, name: []const u8) !
     var out: std.ArrayList([]const u8) = .empty;
     var pairs = std.mem.splitScalar(u8, query, '&');
     while (pairs.next()) |pair| {
-        const eq = std.mem.indexOfScalar(u8, pair, '=') orelse continue;
+        const eq = std.mem.findScalar(u8, pair, '=') orelse continue;
         if (!std.mem.eql(u8, pair[0..eq], name)) continue;
         var parts = std.mem.splitScalar(u8, pair[eq + 1 ..], ',');
         while (parts.next()) |part| {
@@ -372,7 +372,7 @@ fn parseIntParam(query: []const u8, name: []const u8, default: i64, min: i64, ma
 fn queryParam(query: []const u8, name: []const u8) ?[]const u8 {
     var it = std.mem.splitScalar(u8, query, '&');
     while (it.next()) |pair| {
-        const eq = std.mem.indexOfScalar(u8, pair, '=') orelse continue;
+        const eq = std.mem.findScalar(u8, pair, '=') orelse continue;
         if (std.mem.eql(u8, pair[0..eq], name)) {
             return pair[eq + 1 ..];
         }

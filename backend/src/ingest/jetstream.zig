@@ -41,7 +41,6 @@ const mem = std.mem;
 const json = std.json;
 const Allocator = mem.Allocator;
 const Io = std.Io;
-const zat = @import("zat");
 const jetstream = @import("jetstream");
 const logfire = @import("logfire");
 const telemetry = @import("telemetry.zig");
@@ -132,7 +131,7 @@ fn persistCursor(path: [:0]const u8, value: i64) void {
     const fd = std.c.open(tmp.ptr, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, @as(std.c.mode_t, 0o644));
     if (fd < 0) return;
     var num_buf: [32]u8 = undefined;
-    const body = std.fmt.bufPrint(&num_buf, "{d}", .{value}) catch {
+    const body = mem.print(&num_buf, "{d}", .{value}) catch {
         _ = std.c.close(fd);
         return;
     };

@@ -25,7 +25,7 @@ fn httpSiteRootHost(url: []const u8) ?[]const u8 {
         url["http://".len..]
     else
         return null;
-    const slash = std.mem.indexOfScalar(u8, rest, '/');
+    const slash = std.mem.findScalar(u8, rest, '/');
     const host = if (slash) |i| rest[0..i] else rest;
     if (host.len == 0) return null;
     // only a root: nothing after the host, or just a trailing "/"
@@ -268,15 +268,15 @@ pub fn insertDocument(
     if (std.mem.eql(u8, platform, "unknown") or std.mem.eql(u8, platform, "other")) {
         if (pub_is_pckt) {
             actual_platform = "pckt";
-        } else if (std.mem.indexOf(u8, base_path, "leaflet.pub") != null) {
+        } else if (std.mem.find(u8, base_path, "leaflet.pub") != null) {
             actual_platform = "leaflet";
-        } else if (std.mem.indexOf(u8, base_path, "pckt.blog") != null) {
+        } else if (std.mem.find(u8, base_path, "pckt.blog") != null) {
             actual_platform = "pckt";
-        } else if (std.mem.indexOf(u8, base_path, "offprint.app") != null) {
+        } else if (std.mem.find(u8, base_path, "offprint.app") != null) {
             actual_platform = "offprint";
-        } else if (std.mem.indexOf(u8, base_path, "greengale.app") != null) {
+        } else if (std.mem.find(u8, base_path, "greengale.app") != null) {
             actual_platform = "greengale";
-        } else if (std.mem.indexOf(u8, base_path, "lemma.pub") != null) {
+        } else if (std.mem.find(u8, base_path, "lemma.pub") != null) {
             actual_platform = "lemma";
         } else if (content_type) |ct| {
             // fallback: detect platform from content.$type for custom domains
@@ -661,7 +661,7 @@ pub fn deleteDocument(uri: []const u8) !void {
 
     // record tombstone
     var ts_buf: [20]u8 = undefined;
-    const ts = std.fmt.bufPrint(&ts_buf, "{d}", .{currentTimestamp(c.io)}) catch "0";
+    const ts = std.mem.print(&ts_buf, "{d}", .{currentTimestamp(c.io)}) catch "0";
     try c.exec(
         "INSERT OR REPLACE INTO tombstones (uri, record_type, deleted_at) VALUES (?, 'document', ?)",
         &.{ uri, ts },
@@ -710,7 +710,7 @@ pub fn deleteRecommend(uri: []const u8) !void {
 
     // record tombstone
     var ts_buf: [20]u8 = undefined;
-    const ts = std.fmt.bufPrint(&ts_buf, "{d}", .{currentTimestamp(c.io)}) catch "0";
+    const ts = std.mem.print(&ts_buf, "{d}", .{currentTimestamp(c.io)}) catch "0";
     try c.exec(
         "INSERT OR REPLACE INTO tombstones (uri, record_type, deleted_at) VALUES (?, 'recommend', ?)",
         &.{ uri, ts },
@@ -754,7 +754,7 @@ pub fn deleteSubscription(uri: []const u8) !void {
 
     // record tombstone
     var ts_buf: [20]u8 = undefined;
-    const ts = std.fmt.bufPrint(&ts_buf, "{d}", .{currentTimestamp(c.io)}) catch "0";
+    const ts = std.mem.print(&ts_buf, "{d}", .{currentTimestamp(c.io)}) catch "0";
     try c.exec(
         "INSERT OR REPLACE INTO tombstones (uri, record_type, deleted_at) VALUES (?, 'subscription', ?)",
         &.{ uri, ts },
@@ -767,7 +767,7 @@ pub fn deletePublication(uri: []const u8) !void {
 
     // record tombstone
     var ts_buf: [20]u8 = undefined;
-    const ts = std.fmt.bufPrint(&ts_buf, "{d}", .{currentTimestamp(c.io)}) catch "0";
+    const ts = std.mem.print(&ts_buf, "{d}", .{currentTimestamp(c.io)}) catch "0";
     try c.exec(
         "INSERT OR REPLACE INTO tombstones (uri, record_type, deleted_at) VALUES (?, 'publication', ?)",
         &.{ uri, ts },
@@ -907,7 +907,7 @@ test "DocWriteBatch: unchanged content skips FTS rewrite; changed existing doc r
         .tags = &.{},
     };
     for (try unchanged.build(t.allocator, p_base)) |stmt| {
-        try t.expect(std.mem.indexOf(u8, stmt.sql, "documents_fts") == null);
+        try t.expect(std.mem.find(u8, stmt.sql, "documents_fts") == null);
     }
 
     // changed content on an existing doc: FTS delete precedes FTS insert

@@ -142,7 +142,10 @@ fn retryTransport(comptime T: type, io: Io, delays_ms: []const i64, call: anytyp
     var attempt: usize = 0;
     while (true) : (attempt += 1) {
         return call.run() catch |err| {
-            if (err != error.HttpError or attempt >= delays_ms.len) return err;
+            switch (err) {
+                error.HttpError => if (attempt >= delays_ms.len) return err,
+                else => return err,
+            }
             logfire.warn("turso transport failure, retry {d}/{d} in {d}ms", .{ attempt + 1, delays_ms.len, delays_ms[attempt] });
             io.sleep(Io.Duration.fromMilliseconds(delays_ms[attempt]), .awake) catch {};
             continue;
@@ -240,11 +243,11 @@ fn doRequest(self: *Client, span_name: []const u8, sql_for_log: []const u8, body
     defer last_request_completed_s.store(nowSeconds(self.io), .monotonic);
 
     var url_buf: [URL_BUF_SIZE]u8 = undefined;
-    const url = std.fmt.bufPrint(&url_buf, "https://{s}/v2/pipeline", .{self.url}) catch
+    const url = mem.print(&url_buf, "https://{s}/v2/pipeline", .{self.url}) catch
         return error.UrlTooLong;
 
     var auth_buf: [AUTH_BUF_SIZE]u8 = undefined;
-    const auth = std.fmt.bufPrint(&auth_buf, "Bearer {s}", .{self.token}) catch
+    const auth = mem.print(&auth_buf, "Bearer {s}", .{self.token}) catch
         return error.AuthTooLong;
 
     var attempt: u32 = 0;
@@ -266,7 +269,11 @@ fn doRequest(self: *Client, span_name: []const u8, sql_for_log: []const u8, body
             // accept the request write and then wait forever for a response.
             .keep_alive = std.c.getenv("TURSO_DISABLE_KEEPALIVE") == null,
         }) catch |err| {
-            if (err == error.RequestTimeout and attempt == 0) {
+            const retry = switch (err) {
+                error.RequestTimeout => attempt == 0,
+                else => false,
+            };
+            if (retry) {
                 // the hung request's own connection was closed by the cancel;
                 // evict idle pool mates that shared its fate, then one fresh try
                 // (fresh response_body each iteration, so no duplicated bytes)
@@ -322,7 +329,10 @@ fn fetch(self: *Client, options: http.Client.FetchOptions) (http.Client.FetchErr
     const first = fetchBounded(&self.http_client, self.io, options, self.request_timeout_s);
     self.http_clock_lock.unlockShared(self.io);
     return first catch |err| {
-        if (err != error.TlsInitializationFailed) return err;
+        switch (err) {
+            error.TlsInitializationFailed => {},
+            else => return err,
+        }
         self.http_clock_lock.lockUncancelable(self.io);
         self.http_client.now = Io.Clock.real.now(self.io);
         self.http_clock_lock.unlock(self.io);
@@ -532,7 +542,7 @@ fn toTypedValues(allocator: Allocator, args: []const RuntimeValue) ![]const Wire
         values[i] = switch (args[i]) {
             .text => |s| .{ .type = "text", .value = s },
             .int => |n| blk: {
-                const s = try std.fmt.allocPrint(allocator, "{d}", .{n});
+                const s = try allocator.print("{d}", .{n});
                 break :blk .{ .type = "integer", .value = s };
             },
             .null_value => .{ .type = "null", .value = null },
@@ -816,7 +826,7 @@ test "fetchEvictRetry recovers from a dead pooled connection" {
     defer server.stop(io);
 
     var url_buf: [64]u8 = undefined;
-    const url = try std.fmt.bufPrint(&url_buf, "http://127.0.0.1:{d}/", .{server.port});
+    const url = try mem.print(&url_buf, "http://127.0.0.1:{d}/", .{server.port});
 
     var http_client: http.Client = .{ .allocator = std.testing.allocator, .io = io };
     defer http_client.deinit();
@@ -899,7 +909,7 @@ test "fetchBounded cancels a hung request instead of blocking forever" {
     defer server.stop(io);
 
     var url_buf: [64]u8 = undefined;
-    const url = try std.fmt.bufPrint(&url_buf, "http://127.0.0.1:{d}/", .{server.port});
+    const url = try mem.print(&url_buf, "http://127.0.0.1:{d}/", .{server.port});
 
     var http_client: http.Client = .{ .allocator = std.testing.allocator, .io = io };
     defer http_client.deinit();

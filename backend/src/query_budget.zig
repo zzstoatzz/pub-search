@@ -124,7 +124,7 @@ test "query cache evicts its oldest entry" {
     budget.remember(io, "first", &.{1});
     var name: [32]u8 = undefined;
     for (0..CACHE_CAPACITY) |i| {
-        const key = try std.fmt.bufPrint(&name, "q{d}", .{i});
+        const key = try std.mem.print(&name, "q{d}", .{i});
         budget.remember(io, key, &.{@floatFromInt(i)});
     }
     try std.testing.expect(budget.lookup(io, std.testing.allocator, "first") == null);

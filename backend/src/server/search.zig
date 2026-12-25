@@ -138,7 +138,7 @@ const Doc = struct {
 pub fn buildDocUrl(alloc: Allocator, doc_type: []const u8, platform: []const u8, base_path: []const u8, path: []const u8, rkey: []const u8, did: []const u8) []const u8 {
     // publication → https://{basePath}
     if (std.mem.eql(u8, doc_type, "publication") and base_path.len > 0) {
-        return std.fmt.allocPrint(alloc, "https://{s}", .{base_path}) catch "";
+        return alloc.print("https://{s}", .{base_path}) catch "";
     }
     // skip non-document-serving hosts (blento is a card portal, not a document platform)
     const usable_base = base_path.len > 0 and !std.mem.startsWith(u8, base_path, "blento.app");
@@ -149,23 +149,23 @@ pub fn buildDocUrl(alloc: Allocator, doc_type: []const u8, platform: []const u8,
     // native pub.leaflet.document records never carry a path, so they fall through.
     if (usable_base and path.len > 0) {
         const sep: []const u8 = if (path[0] == '/') "" else "/";
-        return std.fmt.allocPrint(alloc, "https://{s}{s}{s}", .{ base_path, sep, path }) catch "";
+        return alloc.print("https://{s}{s}{s}", .{ base_path, sep, path }) catch "";
     }
     // leaflet + basePath + rkey → https://{basePath}/{rkey}
     if (std.mem.eql(u8, platform, "leaflet") and usable_base and rkey.len > 0) {
-        return std.fmt.allocPrint(alloc, "https://{s}/{s}", .{ base_path, rkey }) catch "";
+        return alloc.print("https://{s}/{s}", .{ base_path, rkey }) catch "";
     }
     // leaflet fallback → https://leaflet.pub/p/{did}/{rkey}
     if (std.mem.eql(u8, platform, "leaflet") and did.len > 0 and rkey.len > 0) {
-        return std.fmt.allocPrint(alloc, "https://leaflet.pub/p/{s}/{s}", .{ did, rkey }) catch "";
+        return alloc.print("https://leaflet.pub/p/{s}/{s}", .{ did, rkey }) catch "";
     }
     // whitewind fallback → https://whtwnd.com/{did}/{rkey}
     if (std.mem.eql(u8, platform, "whitewind") and did.len > 0 and rkey.len > 0) {
-        return std.fmt.allocPrint(alloc, "https://whtwnd.com/{s}/{s}", .{ did, rkey }) catch "";
+        return alloc.print("https://whtwnd.com/{s}/{s}", .{ did, rkey }) catch "";
     }
     // universal fallback → AT Protocol record viewer
     if (did.len > 0 and rkey.len > 0) {
-        return std.fmt.allocPrint(alloc, "https://pdsls.dev/at/{s}/site.standard.document/{s}", .{ did, rkey }) catch "";
+        return alloc.print("https://pdsls.dev/at/{s}/site.standard.document/{s}", .{ did, rkey }) catch "";
     }
     return "";
 }
@@ -513,10 +513,9 @@ pub fn search(alloc: Allocator, query: []const u8, tag_filter: ?[]const u8, plat
 
     switch (effectiveMode(query, mode)) {
         .hybrid => return searchHybrid(alloc, query, tag_filter, platform_filter, since_filter, author_filter, options),
-        .semantic => return searchSemantic(alloc, query, platform_filter, since_filter, author_filter, options) catch |err| {
-            if (err == error.QueryBudgetExhausted)
-                return searchKeyword(alloc, query, tag_filter, platform_filter, since_filter, author_filter, options);
-            return err;
+        .semantic => return searchSemantic(alloc, query, platform_filter, since_filter, author_filter, options) catch |err| switch (err) {
+            error.QueryBudgetExhausted => return searchKeyword(alloc, query, tag_filter, platform_filter, since_filter, author_filter, options),
+            else => return err,
         },
         .keyword => return searchKeyword(alloc, query, tag_filter, platform_filter, since_filter, author_filter, options),
     }
@@ -593,7 +592,7 @@ test "passesSince" {
 /// Used to collapse cross-platform duplicates (same content published to multiple ATProto apps).
 fn isDuplicateAuthorTitle(seen: *std.StringHashMap(void), alloc: Allocator, did: []const u8, title: []const u8) !bool {
     if (did.len == 0 or title.len == 0) return false;
-    const key = try std.fmt.allocPrint(alloc, "{s}\x00{s}", .{ did, title });
+    const key = try alloc.print("{s}\x00{s}", .{ did, title });
     const result = try seen.getOrPut(key);
     if (result.found_existing) {
         alloc.free(key);
@@ -605,8 +604,8 @@ fn isDuplicateAuthorTitle(seen: *std.StringHashMap(void), alloc: Allocator, did:
 /// Inject an author DID condition into a SQL query's WHERE clause before ORDER BY.
 /// Uses the (? = '' OR col = ?) pattern: no-op when author_val is empty.
 fn addAuthorCondition(alloc: Allocator, stmt: db.Client.Statement, col: []const u8, author_val: []const u8) !db.Client.Statement {
-    const order_idx = std.mem.indexOf(u8, stmt.sql, "ORDER BY") orelse return stmt;
-    const new_sql = try std.fmt.allocPrint(alloc, "{s}AND (? = '' OR {s} = ?) {s}", .{ stmt.sql[0..order_idx], col, stmt.sql[order_idx..] });
+    const order_idx = std.mem.find(u8, stmt.sql, "ORDER BY") orelse return stmt;
+    const new_sql = try alloc.print("{s}AND (? = '' OR {s} = ?) {s}", .{ stmt.sql[0..order_idx], col, stmt.sql[order_idx..] });
     const new_args = try alloc.alloc([]const u8, stmt.args.len + 2);
     // Every paginated search statement has LIMIT ? as its final bind. The
     // injected author placeholders occur before ORDER BY/LIMIT, so insert the
@@ -622,8 +621,8 @@ fn addAuthorCondition(alloc: Allocator, stmt: db.Client.Statement, col: []const 
 /// Inject bridgy fed exclusion into a SQL query's WHERE clause before ORDER BY.
 /// Excludes documents where is_bridgyfed = 1 (bridgy fed content).
 fn addBridgyFedExclusion(alloc: Allocator, stmt: db.Client.Statement) !db.Client.Statement {
-    const order_idx = std.mem.indexOf(u8, stmt.sql, "ORDER BY") orelse return stmt;
-    const new_sql = try std.fmt.allocPrint(alloc, "{s}AND (d.is_bridgyfed IS NULL OR d.is_bridgyfed = 0) AND (d.url_dead IS NULL OR d.url_dead = 0) {s}", .{ stmt.sql[0..order_idx], stmt.sql[order_idx..] });
+    const order_idx = std.mem.find(u8, stmt.sql, "ORDER BY") orelse return stmt;
+    const new_sql = try alloc.print("{s}AND (d.is_bridgyfed IS NULL OR d.is_bridgyfed = 0) AND (d.url_dead IS NULL OR d.url_dead = 0) {s}", .{ stmt.sql[0..order_idx], stmt.sql[order_idx..] });
     return .{ .sql = new_sql, .args = stmt.args };
 }
 
@@ -766,7 +765,7 @@ fn searchKeyword(alloc: Allocator, query: []const u8, tag_filter: ?[]const u8, p
     const has_platform = platform_filter != null;
     const has_since = since_filter != null;
     const candidate_limit = queryCandidateLimit(options.max_results);
-    const candidate_limit_str = try std.fmt.allocPrint(alloc, "{d}", .{candidate_limit});
+    const candidate_limit_str = try alloc.print("{d}", .{candidate_limit});
     var result_count: usize = 0;
 
     // track seen URIs for deduplication (content match + base_path match)
@@ -1642,7 +1641,7 @@ test "every text query orders documents by the one score, never by age" {
         OVERLAY_TAG_FTS_SQL,
     }) |sql| {
         try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, sql, "_fts, 0, 2, 1)"));
-        try std.testing.expect(std.mem.indexOf(u8, sql, "julianday") == null);
+        try std.testing.expect(std.mem.find(u8, sql, "julianday") == null);
     }
     inline for (.{
         DocsByPubBasePath.positional,         DocsByPubBasePathAndPlatform.positional,
@@ -1650,8 +1649,8 @@ test "every text query orders documents by the one score, never by age" {
         localBasePathSql("search_rank", ""),  LOCAL_BASE_PATH_AUTHOR_SQL,
         PubSearch.positional,
     }) |sql| {
-        try std.testing.expect(std.mem.indexOf(u8, sql, "ORDER BY rank") != null);
-        try std.testing.expect(std.mem.indexOf(u8, sql, "julianday") == null);
+        try std.testing.expect(std.mem.find(u8, sql, "ORDER BY rank") != null);
+        try std.testing.expect(std.mem.find(u8, sql, "julianday") == null);
     }
 }
 
@@ -2075,7 +2074,10 @@ fn searchSemantic(alloc: Allocator, query: []const u8, platform_filter: ?[]const
 
     // embed query (input_type="query" for asymmetric search)
     const vector = tpuf.embedQuery(alloc, query) catch |err| {
-        if (err == error.QueryBudgetExhausted) return err;
+        switch (err) {
+            error.QueryBudgetExhausted => return err,
+            else => {},
+        }
         logfire.warn("search.semantic: embed failed: {}", .{err});
         return try alloc.dupe(u8, "{\"error\":\"embedding failed\"}");
     };
@@ -2490,13 +2492,13 @@ test "typographic quotes use phrase matching and phrase snippets" {
 
     for (spellings[0..3]) |opening| {
         for (spellings) |closing| {
-            const query = try std.fmt.allocPrint(std.testing.allocator, "{s}{s}{s}", .{ opening, phrase, closing });
+            const query = try std.testing.allocator.print("{s}{s}{s}", .{ opening, phrase, closing });
             defer std.testing.allocator.free(query);
 
             const result = try buildFtsQuery(std.testing.allocator, query);
             defer std.testing.allocator.free(result);
             try std.testing.expectEqualStrings("\"" ++ phrase ++ "\"", result);
-            try std.testing.expectEqual(std.mem.indexOf(u8, content, phrase), firstQueryHit(content, query));
+            try std.testing.expectEqual(std.mem.find(u8, content, phrase), firstQueryHit(content, query));
         }
     }
 
@@ -2543,7 +2545,7 @@ test "snippetFromContent: window around the first hit, opening otherwise" {
     defer alloc.free(mid);
     try std.testing.expect(std.mem.startsWith(u8, mid, "..."));
     try std.testing.expect(std.mem.endsWith(u8, mid, "..."));
-    try std.testing.expect(std.mem.indexOf(u8, mid, "ATProto section") != null);
+    try std.testing.expect(std.mem.find(u8, mid, "ATProto section") != null);
     try std.testing.expect(mid.len <= SNIPPET_WINDOW + 6);
 
     const opening = snippetFromContent(alloc, body, "zig");
@@ -2559,7 +2561,7 @@ test "snippetFromContent: window around the first hit, opening otherwise" {
     const cjk = snippetFromContent(alloc, "前置き " ++ @as(*const [900]u8, @ptrCast(&filler)) ++ " atproto の話", "atproto");
     defer alloc.free(cjk);
     try std.testing.expect(std.unicode.utf8ValidateSlice(cjk));
-    try std.testing.expect(std.mem.indexOf(u8, cjk, "atproto") != null);
+    try std.testing.expect(std.mem.find(u8, cjk, "atproto") != null);
 
     try std.testing.expectEqualStrings("", snippetFromContent(alloc, "", "x"));
 }
@@ -2835,14 +2837,14 @@ test "local tag browse: recommend-lifted ranking, correct order at corpus scale"
     std.debug.print("\nlocal tag browse over 60k docs / 754 tagged: best of 5 = {d} us\n", .{best_us});
 
     // recommend-lifted order: A, C, D lead in that order; B trails all three
-    const ia = std.mem.indexOf(u8, out, "at://probe/A").?;
-    const ic = std.mem.indexOf(u8, out, "at://probe/C").?;
-    const id_ = std.mem.indexOf(u8, out, "at://probe/D").?;
-    const ib = std.mem.indexOf(u8, out, "at://probe/B") orelse out.len;
+    const ia = std.mem.find(u8, out, "at://probe/A").?;
+    const ic = std.mem.find(u8, out, "at://probe/C").?;
+    const id_ = std.mem.find(u8, out, "at://probe/D").?;
+    const ib = std.mem.find(u8, out, "at://probe/B") orelse out.len;
     try std.testing.expect(ia < ic and ic < id_);
     try std.testing.expect(id_ < ib);
     // and the three recommended probes beat every unrecommended doc
-    const first_plain = std.mem.indexOf(u8, out, "at://doc/") orelse out.len;
+    const first_plain = std.mem.find(u8, out, "at://doc/") orelse out.len;
     try std.testing.expect(id_ < first_plain);
 
     // --- FTS text within the tag: the document score, restricted to tagged docs ---
@@ -2859,10 +2861,10 @@ test "local tag browse: recommend-lifted ranking, correct order at corpus scale"
 
     // only the four probes match 'probe'; they score the same whatever their
     // age or recommends, so uri decides
-    try std.testing.expect(std.mem.indexOf(u8, fts_out, "at://doc/") == null);
+    try std.testing.expect(std.mem.find(u8, fts_out, "at://doc/") == null);
     var last: usize = 0;
     inline for (.{ "A", "B", "C", "D" }) |probe| {
-        const at = std.mem.indexOf(u8, fts_out, "at://probe/" ++ probe).?;
+        const at = std.mem.find(u8, fts_out, "at://probe/" ++ probe).?;
         try std.testing.expect(at > last);
         last = at;
     }
@@ -2876,9 +2878,9 @@ test "local tag browse: recommend-lifted ranking, correct order at corpus scale"
     const compact_out = try searchLocal(arena.allocator(), &ldb, "probe", "photography", null, null, null, .{ .include_undiscoverable = true });
     try std.testing.expectEqualStrings(fts_out, compact_out);
     const restricted = try searchLocal(arena.allocator(), &ldb, "title", "photography", null, null, null, .{ .include_undiscoverable = true });
-    try std.testing.expect(std.mem.indexOf(u8, restricted, "at://doc/") != null);
+    try std.testing.expect(std.mem.find(u8, restricted, "at://doc/") != null);
     const no_tag = try searchLocal(arena.allocator(), &ldb, "probe", "missing", null, null, null, .{ .include_undiscoverable = true });
-    try std.testing.expect(std.mem.indexOf(u8, no_tag, "at://probe/") == null);
+    try std.testing.expect(std.mem.find(u8, no_tag, "at://probe/") == null);
 
     inline for (.{ false, true }) |compact| {
         var plan = try ldb.query("EXPLAIN QUERY PLAN " ++ localTagFtsSql(compact), .{
@@ -2890,11 +2892,11 @@ test "local tag browse: recommend-lifted ranking, correct order at corpus scale"
         var saw_docs = false;
         while (try plan.next()) |prow| {
             const detail = prow.text(3);
-            if (std.mem.indexOf(u8, detail, "VIRTUAL TABLE") != null) {
-                try std.testing.expect(std.mem.indexOf(u8, detail, "=") == null);
+            if (std.mem.find(u8, detail, "VIRTUAL TABLE") != null) {
+                try std.testing.expect(std.mem.find(u8, detail, "=") == null);
                 saw_fts = true;
             }
-            if (std.mem.indexOf(u8, detail, "idx_document_tags_tag") != null) {
+            if (std.mem.find(u8, detail, "idx_document_tags_tag") != null) {
                 try std.testing.expect(saw_fts);
                 saw_tags = true;
             }
@@ -2986,12 +2988,12 @@ test "keyword doc search: candidate pass probes documents by rowid, never a scan
         var fts_scans: usize = 0;
         while (try plan.next()) |prow| {
             const detail = prow.text(3);
-            if (std.mem.indexOf(u8, detail, "SEARCH d2 USING INTEGER PRIMARY KEY (rowid=?)") != null) saw_rowid_probe = true;
-            if (std.mem.indexOf(u8, detail, "SEARCH d USING INTEGER PRIMARY KEY (rowid=?)") != null) saw_outer_probe = true;
-            if (std.mem.indexOf(u8, detail, "SCAN f2") != null or std.mem.indexOf(u8, detail, "SCAN documents_fts") != null) fts_scans += 1;
+            if (std.mem.find(u8, detail, "SEARCH d2 USING INTEGER PRIMARY KEY (rowid=?)") != null) saw_rowid_probe = true;
+            if (std.mem.find(u8, detail, "SEARCH d USING INTEGER PRIMARY KEY (rowid=?)") != null) saw_outer_probe = true;
+            if (std.mem.find(u8, detail, "SCAN f2") != null or std.mem.find(u8, detail, "SCAN documents_fts") != null) fts_scans += 1;
             // the fat documents probe must never drive the candidate pass
-            try std.testing.expect(std.mem.indexOf(u8, detail, "AUTOMATIC") == null);
-            try std.testing.expect(std.mem.indexOf(u8, detail, "SCAN d2") == null);
+            try std.testing.expect(std.mem.find(u8, detail, "AUTOMATIC") == null);
+            try std.testing.expect(std.mem.find(u8, detail, "SCAN d2") == null);
         }
         try std.testing.expect(saw_rowid_probe);
         try std.testing.expect(saw_outer_probe);
@@ -3010,10 +3012,10 @@ test "keyword doc search: candidate pass probes documents by rowid, never a scan
         var fts_scans: usize = 0;
         while (try plan.next()) |prow| {
             const detail = prow.text(3);
-            if (std.mem.indexOf(u8, detail, "SEARCH d2 USING INTEGER PRIMARY KEY (rowid=?)") != null) saw_rowid_probe = true;
-            if (std.mem.indexOf(u8, detail, "SCAN documents_fts") != null) fts_scans += 1;
-            try std.testing.expect(std.mem.indexOf(u8, detail, "AUTOMATIC") == null);
-            try std.testing.expect(std.mem.indexOf(u8, detail, "SCAN d2") == null);
+            if (std.mem.find(u8, detail, "SEARCH d2 USING INTEGER PRIMARY KEY (rowid=?)") != null) saw_rowid_probe = true;
+            if (std.mem.find(u8, detail, "SCAN documents_fts") != null) fts_scans += 1;
+            try std.testing.expect(std.mem.find(u8, detail, "AUTOMATIC") == null);
+            try std.testing.expect(std.mem.find(u8, detail, "SCAN d2") == null);
         }
         try std.testing.expect(saw_rowid_probe);
         try std.testing.expectEqual(@as(usize, 1), fts_scans);
@@ -3030,10 +3032,10 @@ test "keyword doc search: candidate pass probes documents by rowid, never a scan
         var fts_scans: usize = 0;
         while (try plan.next()) |prow| {
             const detail = prow.text(3);
-            if (std.mem.indexOf(u8, detail, "SEARCH d2 USING INTEGER PRIMARY KEY (rowid=?)") != null) saw_inner_probe = true;
-            if (std.mem.indexOf(u8, detail, "SEARCH d USING INTEGER PRIMARY KEY (rowid=?)") != null) saw_outer_probe = true;
-            if (std.mem.indexOf(u8, detail, "SCAN documents_fts") != null) fts_scans += 1;
-            try std.testing.expect(std.mem.indexOf(u8, detail, "AUTOMATIC") == null);
+            if (std.mem.find(u8, detail, "SEARCH d2 USING INTEGER PRIMARY KEY (rowid=?)") != null) saw_inner_probe = true;
+            if (std.mem.find(u8, detail, "SEARCH d USING INTEGER PRIMARY KEY (rowid=?)") != null) saw_outer_probe = true;
+            if (std.mem.find(u8, detail, "SCAN documents_fts") != null) fts_scans += 1;
+            try std.testing.expect(std.mem.find(u8, detail, "AUTOMATIC") == null);
         }
         try std.testing.expect(saw_inner_probe);
         try std.testing.expect(saw_outer_probe);
@@ -3054,12 +3056,12 @@ test "keyword doc search: candidate pass probes documents by rowid, never a scan
         var fts_scans: usize = 0;
         while (try plan.next()) |prow| {
             const detail = prow.text(3);
-            if (std.mem.indexOf(u8, detail, "USING COVERING INDEX idx_documents_did (did=?)") != null) saw_did_index = true;
-            if (std.mem.indexOf(u8, detail, "SEARCH d2 USING INTEGER PRIMARY KEY (rowid=?)") != null) saw_rowid_probe = true;
-            if (std.mem.indexOf(u8, detail, "SCAN documents_fts") != null) fts_scans += 1;
-            try std.testing.expect(std.mem.indexOf(u8, detail, "INDEX 0:=") == null);
-            try std.testing.expect(std.mem.indexOf(u8, detail, "AUTOMATIC") == null);
-            try std.testing.expect(std.mem.indexOf(u8, detail, "SCAN d2") == null);
+            if (std.mem.find(u8, detail, "USING COVERING INDEX idx_documents_did (did=?)") != null) saw_did_index = true;
+            if (std.mem.find(u8, detail, "SEARCH d2 USING INTEGER PRIMARY KEY (rowid=?)") != null) saw_rowid_probe = true;
+            if (std.mem.find(u8, detail, "SCAN documents_fts") != null) fts_scans += 1;
+            try std.testing.expect(std.mem.find(u8, detail, "INDEX 0:=") == null);
+            try std.testing.expect(std.mem.find(u8, detail, "AUTOMATIC") == null);
+            try std.testing.expect(std.mem.find(u8, detail, "SCAN d2") == null);
         }
         try std.testing.expect(saw_did_index);
         try std.testing.expect(saw_rowid_probe);
@@ -3081,10 +3083,10 @@ test "keyword doc search: candidate pass probes documents by rowid, never a scan
         var fts_scans: usize = 0;
         while (try plan.next()) |prow| {
             const detail = prow.text(3);
-            if (std.mem.indexOf(u8, detail, "SEARCH d USING INDEX idx_documents_did (did=?)") != null) saw_did_index = true;
-            if (std.mem.indexOf(u8, detail, "MATERIALIZE m") != null) saw_materialize = true;
-            if (std.mem.indexOf(u8, detail, "SCAN publications_fts") != null) fts_scans += 1;
-            try std.testing.expect(std.mem.indexOf(u8, detail, "SCAN d ") == null);
+            if (std.mem.find(u8, detail, "SEARCH d USING INDEX idx_documents_did (did=?)") != null) saw_did_index = true;
+            if (std.mem.find(u8, detail, "MATERIALIZE m") != null) saw_materialize = true;
+            if (std.mem.find(u8, detail, "SCAN publications_fts") != null) fts_scans += 1;
+            try std.testing.expect(std.mem.find(u8, detail, "SCAN d ") == null);
         }
         try std.testing.expect(saw_did_index);
         try std.testing.expect(saw_materialize);
@@ -3096,33 +3098,33 @@ test "keyword doc search: candidate pass probes documents by rowid, never a scan
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const out = try searchLocal(arena.allocator(), &ldb, "atproto", null, null, null, null, .{ .include_undiscoverable = true, .show_labeled = true });
-    try std.testing.expect(std.mem.indexOf(u8, out, "at://doc/1") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "\"snippet\":\"a body about atproto\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "at://doc/2") == null);
+    try std.testing.expect(std.mem.find(u8, out, "at://doc/1") != null);
+    try std.testing.expect(std.mem.find(u8, out, "\"snippet\":\"a body about atproto\"") != null);
+    try std.testing.expect(std.mem.find(u8, out, "at://doc/2") == null);
     // documents matched only by their publication's name come newest first
-    try std.testing.expect(std.mem.indexOf(u8, out, "at://doc/5").? < std.mem.indexOf(u8, out, "at://doc/4").?);
+    try std.testing.expect(std.mem.find(u8, out, "at://doc/5").? < std.mem.find(u8, out, "at://doc/4").?);
     // author scope returns only that author's matches, with or without platform
     const out_author = try searchLocal(arena.allocator(), &ldb, "atproto", null, null, null, "did:plc:a", .{ .include_undiscoverable = true, .show_labeled = true });
-    try std.testing.expect(std.mem.indexOf(u8, out_author, "at://doc/1") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out_author, "\"snippet\":\"a body about atproto\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out_author, "at://doc/3") == null);
+    try std.testing.expect(std.mem.find(u8, out_author, "at://doc/1") != null);
+    try std.testing.expect(std.mem.find(u8, out_author, "\"snippet\":\"a body about atproto\"") != null);
+    try std.testing.expect(std.mem.find(u8, out_author, "at://doc/3") == null);
     const out_other = try searchLocal(arena.allocator(), &ldb, "atproto", null, "leaflet", null, "did:plc:c", .{ .include_undiscoverable = true, .show_labeled = true });
-    try std.testing.expect(std.mem.indexOf(u8, out_other, "at://doc/3") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out_other, "at://doc/1") == null);
+    try std.testing.expect(std.mem.find(u8, out_other, "at://doc/3") != null);
+    try std.testing.expect(std.mem.find(u8, out_other, "at://doc/1") == null);
     const out_wrong_platform = try searchLocal(arena.allocator(), &ldb, "atproto", null, "leaflet", null, "did:plc:a", .{ .include_undiscoverable = true, .show_labeled = true });
-    try std.testing.expect(std.mem.indexOf(u8, out_wrong_platform, "at://doc/1") == null);
+    try std.testing.expect(std.mem.find(u8, out_wrong_platform, "at://doc/1") == null);
     // publication-name matches stay scoped to the author too
-    try std.testing.expect(std.mem.indexOf(u8, out_author, "at://doc/4") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out_author, "at://doc/5") == null);
-    try std.testing.expect(std.mem.indexOf(u8, out_wrong_platform, "at://doc/4") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out_wrong_platform, "at://doc/5") == null);
+    try std.testing.expect(std.mem.find(u8, out_author, "at://doc/4") != null);
+    try std.testing.expect(std.mem.find(u8, out_author, "at://doc/5") == null);
+    try std.testing.expect(std.mem.find(u8, out_wrong_platform, "at://doc/4") != null);
+    try std.testing.expect(std.mem.find(u8, out_wrong_platform, "at://doc/5") == null);
     const out_pub_other = try searchLocal(arena.allocator(), &ldb, "atproto", null, "leaflet", null, "did:plc:b", .{ .include_undiscoverable = true, .show_labeled = true });
-    try std.testing.expect(std.mem.indexOf(u8, out_pub_other, "at://doc/5") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out_pub_other, "at://doc/4") == null);
+    try std.testing.expect(std.mem.find(u8, out_pub_other, "at://doc/5") != null);
+    try std.testing.expect(std.mem.find(u8, out_pub_other, "at://doc/4") == null);
     // snippet-free variant (hybrid fusion) agrees on the result set
     const out_nosnip = try searchLocal(arena.allocator(), &ldb, "atproto", null, null, null, null, .{ .include_undiscoverable = true, .show_labeled = true, .include_snippets = false });
-    try std.testing.expect(std.mem.indexOf(u8, out_nosnip, "at://doc/1") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out_nosnip, "at://doc/2") == null);
+    try std.testing.expect(std.mem.find(u8, out_nosnip, "at://doc/1") != null);
+    try std.testing.expect(std.mem.find(u8, out_nosnip, "at://doc/2") == null);
 
     try checkSearchRank(&ldb, zpath, arena.allocator());
 }
@@ -3152,7 +3154,7 @@ fn checkSearchRank(ldb: *db.LocalDb, zpath: [:0]const u8, alloc: Allocator) !voi
                 ldb.has_search_rank = true;
                 const after = try searchLocal(alloc, ldb, "atproto", null, platform, since, null, options);
                 try std.testing.expectEqualStrings(before, after);
-                try std.testing.expect(std.mem.indexOf(u8, after, "at://doc/4") != null);
+                try std.testing.expect(std.mem.find(u8, after, "at://doc/4") != null);
             }
         }
     }
@@ -3184,9 +3186,9 @@ fn checkSearchRank(ldb: *db.LocalDb, zpath: [:0]const u8, alloc: Allocator) !voi
     var saw_doc_probe = false;
     while (try pub_plan.next()) |row| {
         const detail = row.text(3);
-        if (std.mem.indexOf(u8, detail, "USING INDEX search_rank_pub") != null) saw_pub_index = true;
-        if (std.mem.indexOf(u8, detail, "SEARCH d USING INTEGER PRIMARY KEY") != null) saw_doc_probe = true;
-        try std.testing.expect(std.mem.indexOf(u8, detail, "SCAN d ") == null);
+        if (std.mem.find(u8, detail, "USING INDEX search_rank_pub") != null) saw_pub_index = true;
+        if (std.mem.find(u8, detail, "SEARCH d USING INTEGER PRIMARY KEY") != null) saw_doc_probe = true;
+        try std.testing.expect(std.mem.find(u8, detail, "SCAN d ") == null);
     }
     try std.testing.expect(saw_pub_index and saw_doc_probe);
 }
@@ -3295,7 +3297,7 @@ test "overlay merge: fresh docs appear, overlay wins on uri, tombstones suppress
         defer plan.deinit();
         var indexed = false;
         while (try plan.next()) |row| {
-            if (std.mem.indexOf(u8, row.text(3), "SEARCH d USING INDEX") != null) indexed = true;
+            if (std.mem.find(u8, row.text(3), "SEARCH d USING INDEX") != null) indexed = true;
         }
         try std.testing.expect(indexed);
     }
@@ -3306,11 +3308,11 @@ test "overlay merge: fresh docs appear, overlay wins on uri, tombstones suppress
         .show_labeled = true,
         .use_overlay = true,
     });
-    try std.testing.expect(std.mem.indexOf(u8, merged, "at://doc/fresh") != null);
-    try std.testing.expect(std.mem.indexOf(u8, merged, "at://doc/old") != null);
-    try std.testing.expect(std.mem.indexOf(u8, merged, "REVISED") != null);
-    try std.testing.expect(std.mem.indexOf(u8, merged, "stale snapshot body") == null);
-    try std.testing.expect(std.mem.indexOf(u8, merged, "at://doc/gone") == null);
+    try std.testing.expect(std.mem.find(u8, merged, "at://doc/fresh") != null);
+    try std.testing.expect(std.mem.find(u8, merged, "at://doc/old") != null);
+    try std.testing.expect(std.mem.find(u8, merged, "REVISED") != null);
+    try std.testing.expect(std.mem.find(u8, merged, "stale snapshot body") == null);
+    try std.testing.expect(std.mem.find(u8, merged, "at://doc/gone") == null);
     // exactly one row for the shadowed uri
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, merged, "at://doc/shadowed"));
 
@@ -3322,7 +3324,7 @@ test "overlay merge: fresh docs appear, overlay wins on uri, tombstones suppress
         .show_labeled = true,
         .use_overlay = true,
     });
-    try std.testing.expect(std.mem.indexOf(u8, titled, "at://doc/old").? < std.mem.indexOf(u8, titled, "at://doc/mention").?);
+    try std.testing.expect(std.mem.find(u8, titled, "at://doc/old").? < std.mem.find(u8, titled, "at://doc/mention").?);
 
     // the same words count for more in the title than in the body
     try ov.upsert(mkdoc.d("at://doc/a-body", "plain words", "kayak notes", "2026-08-12T00:00:00"));
@@ -3332,7 +3334,7 @@ test "overlay merge: fresh docs appear, overlay wins on uri, tombstones suppress
         .show_labeled = true,
         .use_overlay = true,
     });
-    try std.testing.expect(std.mem.indexOf(u8, weighted, "at://doc/z-title").? < std.mem.indexOf(u8, weighted, "at://doc/a-body").?);
+    try std.testing.expect(std.mem.find(u8, weighted, "at://doc/z-title").? < std.mem.find(u8, weighted, "at://doc/a-body").?);
 
     // overlay OFF: snapshot-only serving unchanged (gate works)
     const plain = try searchLocal(arena.allocator(), &ldb, "atproto", null, null, null, null, .{
@@ -3340,9 +3342,9 @@ test "overlay merge: fresh docs appear, overlay wins on uri, tombstones suppress
         .show_labeled = true,
         .use_overlay = false,
     });
-    try std.testing.expect(std.mem.indexOf(u8, plain, "at://doc/gone") != null);
-    try std.testing.expect(std.mem.indexOf(u8, plain, "at://doc/fresh") == null);
-    try std.testing.expect(std.mem.indexOf(u8, plain, "stale") != null);
+    try std.testing.expect(std.mem.find(u8, plain, "at://doc/gone") != null);
+    try std.testing.expect(std.mem.find(u8, plain, "at://doc/fresh") == null);
+    try std.testing.expect(std.mem.find(u8, plain, "stale") != null);
 }
 
 test "overlay merge: tag browse includes fresh tagged docs" {
@@ -3430,9 +3432,9 @@ test "overlay merge: tag browse includes fresh tagged docs" {
         .show_labeled = true,
         .use_overlay = true,
     });
-    try std.testing.expect(std.mem.indexOf(u8, browse, "at://doc/freshtag") != null);
-    try std.testing.expect(std.mem.indexOf(u8, browse, "at://doc/snap") != null);
-    try std.testing.expect(std.mem.indexOf(u8, browse, "at://doc/freshtag").? < std.mem.indexOf(u8, browse, "at://doc/snap").?);
+    try std.testing.expect(std.mem.find(u8, browse, "at://doc/freshtag") != null);
+    try std.testing.expect(std.mem.find(u8, browse, "at://doc/snap") != null);
+    try std.testing.expect(std.mem.find(u8, browse, "at://doc/freshtag").? < std.mem.find(u8, browse, "at://doc/snap").?);
 
     // tag + text: overlay FTS restricted to the tag
     const tagfts = try searchLocal(arena.allocator(), &ldb, "zig", "zig", null, null, null, .{
@@ -3440,7 +3442,7 @@ test "overlay merge: tag browse includes fresh tagged docs" {
         .show_labeled = true,
         .use_overlay = true,
     });
-    try std.testing.expect(std.mem.indexOf(u8, tagfts, "at://doc/freshtag") != null);
+    try std.testing.expect(std.mem.find(u8, tagfts, "at://doc/freshtag") != null);
 }
 
 test "empty-query browse is mode-independent (semantic author browse returned [])" {
@@ -3481,8 +3483,9 @@ test "an explicit include_undiscoverable request does not need the set" {
     // that the readiness gate did not fire.
     if (err) |body| {
         defer alloc.free(body);
-    } else |e| {
-        try std.testing.expect(e != error.VisibilityNotReady);
+    } else |e| switch (e) {
+        error.VisibilityNotReady => return e,
+        else => {},
     }
 }
 

@@ -41,7 +41,7 @@ fn serverThread(io: Io) void {
 fn doFetch(client: *std.http.Client, url: []const u8, label: []const u8) void {
     const res = client.fetch(.{ .location = .{ .url = url }, .method = .GET });
     if (res) |r|
-        std.debug.print("{s}: ok {d} (accepts: {d})\n", .{ label, @intFromEnum(r.status), accepts.load(.monotonic) })
+        std.debug.print("{s}: ok {d} (accepts: {d})\n", .{ label, @backingInt(r.status), accepts.load(.monotonic) })
     else |err|
         std.debug.print("{s}: ERROR {s} (accepts: {d})\n", .{ label, @errorName(err), accepts.load(.monotonic) });
 }
@@ -55,7 +55,7 @@ pub fn main() !void {
     try io.sleep(.fromMilliseconds(100), .awake);
 
     var url_buf: [64]u8 = undefined;
-    const url = try std.fmt.bufPrint(&url_buf, "http://127.0.0.1:{d}/", .{PORT});
+    const url = try std.mem.print(&url_buf, "http://127.0.0.1:{d}/", .{PORT});
 
     var client: std.http.Client = .{ .allocator = allocator, .io = io };
     doFetch(&client, url, "fetch #1");

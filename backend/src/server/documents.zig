@@ -168,8 +168,8 @@ pub fn splitUris(alloc: Allocator, raw: []const u8) ![]const []const u8 {
 
 test "metadata query keeps the column order and never reads the body" {
     const t = std.testing;
-    try t.expect(std.mem.indexOf(u8, DOC_SQL, "d.content,") != null);
-    try t.expect(std.mem.indexOf(u8, DOC_META_SQL, "content") == null);
+    try t.expect(std.mem.find(u8, DOC_SQL, "d.content,") != null);
+    try t.expect(std.mem.find(u8, DOC_META_SQL, "content") == null);
     try t.expectEqual(std.mem.count(u8, DOC_SQL, ","), std.mem.count(u8, DOC_META_SQL, ","));
 }
 
