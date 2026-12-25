@@ -697,9 +697,12 @@ fn checkRecord(allocator: Allocator, pds: []const u8, did: []const u8, collectio
         .method = .GET,
         .response_writer = &response_body.writer,
     }, getHttpTimeoutSecs()) catch |err| {
-        if (err == error.RequestTimeout) {
-            logfire.warn("reconcile: PDS check timed out for {s}", .{did});
-            logfire.counter("reconcile.pds_timeout", 1);
+        switch (err) {
+            error.RequestTimeout => {
+                logfire.warn("reconcile: PDS check timed out for {s}", .{did});
+                logfire.counter("reconcile.pds_timeout", 1);
+            },
+            else => {},
         }
         // A timeout is NOT evidence the record is gone — leave verified_at
         // alone so the document is retried, and never delete on a hang.
@@ -736,7 +739,10 @@ fn resolvePdsHttp(allocator: Allocator, did: []const u8) ?[]const u8 {
         .response_writer = &response_body.writer,
     }, getHttpTimeoutSecs()) catch |err| {
         logfire.warn("reconcile: PLC lookup failed for {s}: {s}", .{ did, @errorName(err) });
-        if (err == error.RequestTimeout) logfire.counter("reconcile.plc_timeout", 1);
+        switch (err) {
+            error.RequestTimeout => logfire.counter("reconcile.plc_timeout", 1),
+            else => {},
+        }
         return null;
     };
 

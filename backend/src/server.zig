@@ -99,8 +99,11 @@ pub fn handleConnection(stream: Io.net.Stream, io: Io, accepted_at: i64) void {
     while (true) {
         const recv_start = microTimestamp(io);
         var request = server.receiveHead() catch |err| {
-            if (err != error.HttpConnectionClosing and err != error.EndOfStream) {
-                logfire.debug("http receive error: {}", .{err});
+            switch (err) {
+                error.HttpConnectionClosing => {},
+                else => {
+                    logfire.debug("http receive error: {}", .{err});
+                },
             }
             return;
         };
@@ -369,15 +372,18 @@ fn handleSearch(request: *http.Server.Request, target: []const u8, io: Io) !void
         // which publications opted out. An empty result set would be
         // indistinguishable from "nothing matched", so answer honestly and let
         // the caller retry.
-        if (err == error.VisibilityNotReady) {
-            try request.respond(
-                "{\"error\":\"search is still starting up, retry shortly\"}",
-                .{
-                    .status = .service_unavailable,
-                    .extra_headers = &.{.{ .name = "content-type", .value = "application/json" }},
-                },
-            );
-            return;
+        switch (err) {
+            error.VisibilityNotReady => {
+                try request.respond(
+                    "{\"error\":\"search is still starting up, retry shortly\"}",
+                    .{
+                        .status = .service_unavailable,
+                        .extra_headers = &.{.{ .name = "content-type", .value = "application/json" }},
+                    },
+                );
+                return;
+            },
+            else => {},
         }
         logfire.err("search failed: {}", .{err});
         metrics.stats.recordError();
@@ -1085,10 +1091,10 @@ fn handleLabel(request: *http.Server.Request, target: []const u8) !void {
     };
 
     const seq = labeler.emit(did, val, neg) catch |err| {
-        const msg = if (err == error.NotConfigured)
-            "{\"error\":\"labeler not configured (LABELER_DID/LABELER_SECRET_KEY unset)\"}"
-        else
-            "{\"error\":\"emit failed\"}";
+        const msg = switch (err) {
+            error.NotConfigured => "{\"error\":\"labeler not configured (LABELER_DID/LABELER_SECRET_KEY unset)\"}",
+            else => "{\"error\":\"emit failed\"}",
+        };
         try request.respond(msg, .{ .status = .internal_server_error, .extra_headers = json_hdr });
         return;
     };

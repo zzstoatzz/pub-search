@@ -158,13 +158,11 @@ pub fn dispatchRecord(allocator: Allocator, io: Io, rec: IngesterRecord, inner: 
 
 fn processDocument(allocator: Allocator, io: Io, uri: []const u8, did: []const u8, rkey: []const u8, record: json.ObjectMap, collection: []const u8, source_cid: ?[]const u8) !void {
     var doc = extractor.extractDocument(allocator, record, collection) catch |err| {
-        if (err == error.MissingTitle) {
-            telemetry.recordDrop(.missing_title);
-        } else if (err == error.NoContent) {
-            telemetry.recordDrop(.no_content);
-        } else {
-            telemetry.recordDrop(.extraction_error);
-        }
+        telemetry.recordDrop(switch (err) {
+            error.MissingTitle => .missing_title,
+            error.NoContent => .no_content,
+            else => .extraction_error,
+        });
         return;
     };
     defer doc.deinit();
