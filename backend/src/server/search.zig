@@ -2292,7 +2292,7 @@ fn jsonStr(obj: json.ObjectMap, key: []const u8) []const u8 {
 ///   so Google's droppable loose terms aren't expressible
 /// - unclosed quotes are treated as phrases with synthetic closing quote
 /// - AND binds tighter than OR in FTS5, so the bare group is parenthesized
-/// Separators match FTS5 unicode61 tokenizer: any non-alphanumeric character
+/// - words may be in any script; see separatorWidth for what splits them
 /// Shortest final word that still gets the type-ahead prefix star. `a*`
 /// expands to every term starting with a — 39,615 terms and 1.46M postings
 /// in a 85k-document corpus (2026-09-05), 33s just to rank; `an*` is 5,283
@@ -2337,24 +2337,19 @@ pub fn buildFtsQuery(alloc: Allocator, query: []const u8) ![]const u8 {
             const inner_end = i;
             i += doubleQuoteWidth(trimmed[i..]);
 
-            // only emit if inner text has alphanumeric content
+            // only emit if inner text has a word in it
             const inner = trimmed[inner_start..inner_end];
-            for (inner) |c| {
-                if (isAlnum(c)) {
-                    try tokens.append(alloc, .{ .kind = .phrase, .text = inner });
-                    break;
-                }
-            }
-        } else if (isAlnum(trimmed[i])) {
-            // bare word: scan alphanumeric run
-            const word_start = i;
-            while (i < trimmed.len and isAlnum(trimmed[i])) : (i += 1) {}
-            const word = trimmed[word_start..i];
+            var gap: usize = 0;
+            while (gap < inner.len and separatorWidth(inner[gap..]) != 0) gap += separatorWidth(inner[gap..]);
+            if (gap < inner.len) try tokens.append(alloc, .{ .kind = .phrase, .text = inner });
+        } else if (wordWidth(trimmed[i..]) != 0) {
+            const word = trimmed[i..][0..wordWidth(trimmed[i..])];
+            i += word.len;
             // "OR" is an FTS5 operator — quote it so it's searched as a literal word
             const kind: TokenKind = if (std.mem.eql(u8, word, "OR")) .escaped_word else .word;
             try tokens.append(alloc, .{ .kind = kind, .text = word });
         } else {
-            i += 1; // skip separator
+            i += separatorWidth(trimmed[i..]);
         }
     }
 
@@ -2391,7 +2386,7 @@ pub fn buildFtsQuery(alloc: Allocator, query: []const u8) ![]const u8 {
             switch (token.kind) {
                 .word => {
                     try out.appendSlice(alloc, token.text);
-                    if (idx == tokens.items.len - 1 and token.text.len >= MIN_PREFIX_LEN) try out.append(alloc, '*');
+                    if (idx == tokens.items.len - 1 and takesPrefix(token.text)) try out.append(alloc, '*');
                 },
                 .escaped_word => {
                     try out.append(alloc, '"');
@@ -2408,8 +2403,36 @@ pub fn buildFtsQuery(alloc: Allocator, query: []const u8) ![]const u8 {
     return try out.toOwnedSlice(alloc);
 }
 
-fn isAlnum(c: u8) bool {
-    return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9');
+/// Bytes of the separator that text opens with, 0 when it opens with a word.
+/// Any other non-ASCII character counts as part of a word: FTS5 accepts it in a
+/// query and its tokenizer knows which ones are letters.
+fn separatorWidth(text: []const u8) usize {
+    if (text[0] < 0x80) return if (std.ascii.isAlphanumeric(text[0])) 0 else 1;
+    // U+2000 to U+207F: dashes, curly quotes, ellipsis, special spaces
+    if (std.mem.startsWith(u8, text, "\xE2\x80") or std.mem.startsWith(u8, text, "\xE2\x81")) return @min(3, text.len);
+    // the CJK space, comma and full stop
+    for ([_][]const u8{ "\u{3000}", "、", "。" }) |mark| {
+        if (std.mem.startsWith(u8, text, mark)) return mark.len;
+    }
+    return 0;
+}
+
+/// Bytes of the word that text opens with, 0 when it opens with a separator.
+fn wordWidth(text: []const u8) usize {
+    var end: usize = 0;
+    while (end < text.len and separatorWidth(text[end..]) == 0) end += 1;
+    return end;
+}
+
+/// Whether the final word gets the type-ahead star. Letters are counted, not
+/// bytes: the tokenizer drops accents, so `ça*` costs as much as `ca*`. Chinese,
+/// Japanese and Korean always qualify (lead byte 0xE3 up): one character says as
+/// much as several letters, and the index holds unspaced runs of them whole.
+fn takesPrefix(word: []const u8) bool {
+    if (word[0] >= 0xE3) return true;
+    var letters: usize = 0;
+    for (word) |c| letters += @intFromBool(c & 0xC0 != 0x80);
+    return letters >= MIN_PREFIX_LEN;
 }
 
 /// Reading length of a snippet, in bytes: about what FTS5's snippet() gave at
@@ -2453,8 +2476,8 @@ fn snippetFromContent(alloc: Allocator, content: []const u8, query: []const u8) 
     return out;
 }
 
-/// Byte offset of the earliest occurrence of any query word (alphanumeric
-/// run of at least two bytes; quoted phrases count as one word), or null.
+/// Byte offset of the earliest occurrence of any query word (at least two bytes;
+/// quoted phrases count as one word), or null.
 fn firstQueryHit(content: []const u8, query: []const u8) ?usize {
     var best: ?usize = null;
     var i: usize = 0;
@@ -2467,12 +2490,11 @@ fn firstQueryHit(content: []const u8, query: []const u8) ?usize {
             while (close < query.len and doubleQuoteWidth(query[close..]) == 0) close += 1;
             needle = query[open..close];
             i = close + doubleQuoteWidth(query[close..]);
-        } else if (isAlnum(query[i])) {
-            const word_start = i;
-            while (i < query.len and isAlnum(query[i])) i += 1;
-            needle = query[word_start..i];
+        } else if (wordWidth(query[i..]) != 0) {
+            needle = query[i..][0..wordWidth(query[i..])];
+            i += needle.len;
         } else {
-            i += 1;
+            i += separatorWidth(query[i..]);
             continue;
         }
         if (needle.len < 2) continue;
@@ -2533,6 +2555,53 @@ test "buildFtsQuery: no prefix star on one- and two-letter words" {
     const zig = try buildFtsQuery(std.testing.allocator, "the zig");
     defer std.testing.allocator.free(zig);
     try std.testing.expectEqualStrings("the OR zig*", zig);
+}
+
+test "buildFtsQuery: words in any script" {
+    const cases = [_][2][]const u8{
+        .{ "日記", "日記*" },
+        .{ "日記\u{3000}映画、本。", "日記 OR 映画 OR 本*" },
+        .{ "книга о море", "книга OR о OR море*" },
+        .{ "café", "café*" },
+        .{ "ça", "ça" },
+        .{ "tế", "tế" },
+        .{ "atproto—zig…", "atproto OR zig*" },
+        .{ "don’t stop", "don OR t OR stop*" },
+        .{ "\"日記 映画\" 本", "\"日記 映画\" AND (本*)" },
+        .{ "“—”", "" },
+        .{ "— …", "" },
+    };
+    for (cases) |case| {
+        const result = try buildFtsQuery(std.testing.allocator, case[0]);
+        defer std.testing.allocator.free(result);
+        try std.testing.expectEqualStrings(case[1], result);
+    }
+    try std.testing.expectEqual(@as(?usize, "私の".len), firstQueryHit("私の日記", "日記"));
+}
+
+test "every query buildFtsQuery makes is one FTS5 accepts" {
+    const zqlite = @import("zqlite");
+    const c = try zqlite.open(":memory:", zqlite.OpenFlags.ReadWrite | zqlite.OpenFlags.Create);
+    defer c.close();
+    try c.exec("CREATE VIRTUAL TABLE t USING fts5(body, tokenize='unicode61')", .{});
+    try c.exec("INSERT INTO t VALUES ('日記を書く'), ('книга о море'), ('un cafe noir')", .{});
+    const cases = .{
+        .{ "日記", 1 },
+        .{ "Книга", 1 },
+        .{ "café", 1 },
+        .{ "🔥", 0 },
+        .{ "café 🔥", 1 },
+        .{ "\xff\xe2", 0 },
+        .{ "\"🔥\" café", null },
+        .{ "？ café", 1 },
+    };
+    inline for (cases) |case| {
+        const match = try buildFtsQuery(std.testing.allocator, case[0]);
+        defer std.testing.allocator.free(match);
+        const row = (try c.row("SELECT count(*) FROM t WHERE t MATCH ?", .{match})).?;
+        defer row.deinit();
+        if (@as(?i64, case[1])) |hits| try std.testing.expectEqual(hits, row.int(0));
+    }
 }
 
 test "snippetFromContent: window around the first hit, opening otherwise" {
