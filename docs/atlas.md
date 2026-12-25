@@ -158,10 +158,10 @@ Cloudflare Pages rejects files over 25 MiB, and one such file blocks the deploy.
 |---|---|---|---|
 | `atlas.json.gz` | no | 23.2 MiB | ~260k points |
 | `atlas-view.json.gz` | yes | 13.1 MiB | ~460k points |
-| `atlas-summaries.json.gz` | yes | 19.3 MiB | ~310k points, if topics grow with the corpus |
+| `atlas-summaries.json.gz` | yes | 10.8 MiB | ~560k points, if topics grow with the corpus |
 
-Source excerpts are nearly all of the summaries file, so it is the next one to
-reach the limit.
+The summaries size is that day's 19.3 MiB file recomputed with excerpts trimmed to
+1,000 characters (`EXCERPT_LIMIT`). Excerpts are still most of that file.
 
 ## payload scaling (measured 2026-08-25, 83,584 points)
 
@@ -316,7 +316,10 @@ retries openings that reuse a phrase from the heading, with corrective feedback.
 description of the sampled contents, with citations confined to `sourceIds`.
 
 Prompt-only regeneration can reuse the saved evidence, avoiding another vector
-search and document hydration pass:
+search and document hydration pass. This works only for archives that saved the full
+excerpts (before December 25, 2026). Later ones keep 1,000 of the up to 3,000
+characters the model read, and the script refuses them; run `atlas_summaries.py`
+instead, which rereads the snapshot:
 
 ```sh
 uv run --script scripts/atlas_rewrite_summaries.py atlas.json.gz atlas-summaries.json rewritten.json --limit 8

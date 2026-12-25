@@ -40,6 +40,8 @@ def rewrite(atlas_path: Path, source_path: Path, output_path: Path, limit: int |
             raise ValueError('Evidence membership mismatch')
         evidence, context = [], []
         for s in entry['sources']:
+            if len(s['excerpt']) < s.get('charactersRead', 0):
+                raise ValueError('Excerpts are shorter than the text the summary was written from')
             e = {'id': s['id'], 'uri': s['uri'], 'title': s['title'], 'text': s['excerpt']}
             if 'cosineSimilarity' in s:
                 context.append({**e, 'cosineSimilarity': s['cosineSimilarity'], 'role': s['role']})

@@ -2,6 +2,7 @@
 # dependencies = ["pytest", "httpx", "openai"]
 # ///
 import gzip
+import hashlib
 import json
 from pathlib import Path
 import sqlite3
@@ -62,6 +63,21 @@ def test_missing_key_and_legacy_dataset_preserve_atlas(tmp_path):
     assert path.read_bytes() == raw
     assert json.loads(gzip.decompress((tmp_path / 'atlas-summaries.json.gz').read_bytes()))['status'] == 'unavailable'
     assert json.loads((tmp_path / 'atlas-summaries-lite.json').read_text())['status'] == 'unavailable'
+
+
+def test_rewriting_refuses_sources_with_trimmed_excerpts(tmp_path):
+    from atlas_rewrite_summaries import rewrite
+    from atlas_summaries import fingerprint
+    raw = json.dumps({'points': [{'uri': 'at://a/1', 'clusterFine': 7, 'clusterCoarse': -1}]}).encode()
+    atlas = tmp_path / 'atlas.json.gz'
+    atlas.write_bytes(gzip.compress(raw))
+    entry = {'level': 'fine', 'id': 7, 'label': 'topic', 'membershipHash': fingerprint(['at://a/1']),
+             'sources': [{'id': 1, 'uri': 'at://a/1', 'title': 't', 'excerpt': 'x' * 1000, 'charactersRead': 3000}]}
+    source = tmp_path / 'source.json'
+    source.write_text(json.dumps({'atlasSha256': hashlib.sha256(raw).hexdigest(), 'generatedAt': 'today', 'failed': 0, 'clusters': [entry]}))
+    rewrite(atlas, source, tmp_path / 'out.json')
+    result = json.loads((tmp_path / 'out.json').read_text())
+    assert result['clusters'] == [] and 'shorter' in result['rewriteFailures'][0]['error']
 
 
 def test_lite_sidecar_keeps_verification_fields_and_drops_excerpts():
@@ -211,7 +227,7 @@ def test_summary_reads_local_snapshot_and_rechecks_live_policy(tmp_path, monkeyp
     replica = tmp_path / "replica.db"
     write_snapshot(replica, [
         (point["uri"], f"did:plc:author{i}", "record", f"Title {i}", "leaflet",
-         "publication.example", f"/post-{i}", f"publication{i}", 0, 0, f"Unique evidence {i}")
+         "publication.example", f"/post-{i}", f"publication{i}", 0, 0, f"Unique evidence {i}".ljust(2000, "x"))
         for i, point in enumerate(points)
     ], [], "today")
     urls = []
@@ -241,10 +257,14 @@ def test_summary_reads_local_snapshot_and_rechecks_live_policy(tmp_path, monkeyp
     client = httpx.Client(transport=httpx.MockTransport(handle))
     monkeypatch.setattr(atlas_summaries.httpx, "Client", lambda **kwargs: client)
     monkeypatch.setattr(atlas_summaries, "OpenAI", lambda **kwargs: nullcontext())
-    monkeypatch.setattr(atlas_summaries, "request_summary", lambda *args: (
-        {"summary": "These posts describe writing.", "sourceIds": [1]},
-        {"inputTokens": 10, "outputTokens": 5},
-    ))
+    read = []
+
+    def request_summary(model, label, evidence, *args):
+        read.append(evidence)
+        return ({"summary": "These posts describe writing.", "sourceIds": [1]},
+                {"inputTokens": 10, "outputTokens": 5})
+
+    monkeypatch.setattr(atlas_summaries, "request_summary", request_summary)
     monkeypatch.setenv("TURSO_URL", "libsql://fixture.invalid")
     monkeypatch.setenv("TURSO_TOKEN", "test")
     monkeypatch.delenv("TURBOPUFFER_API_KEY", raising=False)
@@ -258,8 +278,10 @@ def test_summary_reads_local_snapshot_and_rechecks_live_policy(tmp_path, monkeyp
         cluster = result["clusters"][0]
         assert "policyKeys" not in cluster
         assert {source["excerpt"] for source in cluster["sources"]} == {
-            "Unique evidence 0", "Unique evidence 1", "Unique evidence 2",
+            f"Unique evidence {i}".ljust(1000, "x") for i in range(3)
         }
+        assert {len(e["text"]) for e in read[0]} == {2000}
+        assert {source["charactersRead"] for source in cluster["sources"]} == {2000}
     assert len(urls) == 6
 
 

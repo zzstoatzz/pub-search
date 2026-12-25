@@ -29,6 +29,9 @@ OUTPUT_SCHEMA = {
 }
 VERSION = 2
 SAMPLE_SIZE = 10
+# what readers see under "Read excerpt"; the model reads up to TEXT_LIMIT.
+# excerpts are nearly all of the sidecar, which has to fit in one Pages asset
+EXCERPT_LIMIT = 1000
 CACHE_URL = "https://pub-search.waow.tech/atlas-summaries.json"
 RECOMMENDATIONS_API = "https://pub-search.waow.tech/api/recommended?since=all&sort=top&limit=250"
 SYSTEM = """Describe the contents of a group of documents on an interactive topic map.
@@ -277,7 +280,7 @@ def generate(atlas_path: Path, api_key: str, limit: int | None = None, level: st
                         answer, usage = request_summary(model, cluster["label"], evidence, context, usage_log)
                     print(f"summary {tier} {cluster['id']}: {usage['inputTokens']} input, {usage['outputTokens']} output tokens", flush=True)
                 sources = [{"id": e["id"], "uri": e["uri"], "title": e["title"], "url": docs[e["uri"]].get("url", ""),
-                            "excerpt": e["text"], "charactersRead": len(e["text"]),
+                            "excerpt": e["text"][:EXCERPT_LIMIT], "charactersRead": len(e["text"]),
                             **({"recommendCount": recommendations[e['uri']]} if e['uri'] in recommendations else {}),
                             **({"role": e["role"], "cosineSimilarity": e["cosineSimilarity"]} if "cosineSimilarity" in e else {"role": "member"})}
                            for e in evidence + context]
