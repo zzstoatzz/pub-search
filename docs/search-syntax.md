@@ -40,15 +40,15 @@ filters combine with the search query — e.g., searching `@zat.dev up` returns 
 
 three modes are available via the toggle below the search box:
 
-- **keyword** (default): SQLite FTS5 full-text search with BM25 ranking + recency boost. fastest (~9ms).
+- **keyword** (default): SQLite FTS5 full-text search with BM25 ranking. fastest (~9ms).
 - **semantic**: vector similarity via Voyage AI embeddings + turbopuffer. finds conceptually similar content even without shared words (~345ms).
 - **hybrid**: runs both keyword and semantic in parallel, merges via reciprocal rank fusion. best quality, slightly slower (~360ms).
 
 ## ranking
 
-keyword results are ranked by `BM25 + recency`:
-- BM25 scores term frequency and document length (standard IR ranking)
-- recency adds a small boost for newer documents: `rank + (days_old / 30)`
+keyword results are ranked by BM25, which scores how often your words appear, how rare they are, and document length. a match in the title counts twice a match in the body.
+
+a document's age does not affect its rank. to see only new writing, use the date filter; browsing a platform, tag or author without search words shows newest first.
 
 ## tokenization
 

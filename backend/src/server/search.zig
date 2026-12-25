@@ -183,6 +183,21 @@ const DocsByTag = zql.Query(
     \\ORDER BY d.created_at DESC, d.uri LIMIT :limit
 );
 
+/// The relevance score of every text query over document content, lower is
+/// better. FTS columns are (uri, title, content): a title match counts twice a
+/// body match. Document age is not part of it; scripts/known-item measures what
+/// a change here does to finding a specific document.
+fn docScore(comptime fts_table: []const u8) []const u8 {
+    return "bm25(" ++ fts_table ++ ", 0, 2, 1)";
+}
+
+const DOC_SCORE = docScore("documents_fts");
+const BY_DOC_SCORE = "\nORDER BY " ++ DOC_SCORE ++ ", d.uri LIMIT :limit";
+
+/// A publication's documents all tie on its rank, so the newest come first.
+const PUBLICATION_ORDER = "rank, d.created_at DESC, d.uri";
+const BY_PUBLICATION_RANK = "\nORDER BY " ++ PUBLICATION_ORDER ++ " LIMIT :limit";
+
 const DocsByFtsAndTag = zql.Query(
     \\SELECT f.uri, d.did, d.title,
     \\  snippet(documents_fts, 2, '', '', '...', 32) as snippet,
@@ -195,8 +210,7 @@ const DocsByFtsAndTag = zql.Query(
     \\LEFT JOIN publications p ON d.publication_uri = p.uri
     \\JOIN document_tags dt ON d.uri = dt.document_uri
     \\WHERE documents_fts MATCH :query AND dt.tag = :tag
-    \\ORDER BY rank + COALESCE((julianday('now') - julianday(NULLIF(d.created_at, ''))) / 30.0, 120.0), d.uri LIMIT :limit
-);
+++ BY_DOC_SCORE);
 
 const DocsByFts = zql.Query(
     \\SELECT f.uri, d.did, d.title,
@@ -209,8 +223,7 @@ const DocsByFts = zql.Query(
     \\JOIN documents d ON f.uri = d.uri
     \\LEFT JOIN publications p ON d.publication_uri = p.uri
     \\WHERE documents_fts MATCH :query
-    \\ORDER BY rank + COALESCE((julianday('now') - julianday(NULLIF(d.created_at, ''))) / 30.0, 120.0), d.uri LIMIT :limit
-);
+++ BY_DOC_SCORE);
 
 const DocsByFtsAndSince = zql.Query(
     \\SELECT f.uri, d.did, d.title,
@@ -223,8 +236,7 @@ const DocsByFtsAndSince = zql.Query(
     \\JOIN documents d ON f.uri = d.uri
     \\LEFT JOIN publications p ON d.publication_uri = p.uri
     \\WHERE documents_fts MATCH :query AND d.created_at >= :since
-    \\ORDER BY rank + COALESCE((julianday('now') - julianday(NULLIF(d.created_at, ''))) / 30.0, 120.0), d.uri LIMIT :limit
-);
+++ BY_DOC_SCORE);
 
 const DocsByFtsAndPlatform = zql.Query(
     \\SELECT f.uri, d.did, d.title,
@@ -237,8 +249,7 @@ const DocsByFtsAndPlatform = zql.Query(
     \\JOIN documents d ON f.uri = d.uri
     \\LEFT JOIN publications p ON d.publication_uri = p.uri
     \\WHERE documents_fts MATCH :query AND d.platform = :platform
-    \\ORDER BY rank + COALESCE((julianday('now') - julianday(NULLIF(d.created_at, ''))) / 30.0, 120.0), d.uri LIMIT :limit
-);
+++ BY_DOC_SCORE);
 
 const DocsByFtsAndPlatformAndSince = zql.Query(
     \\SELECT f.uri, d.did, d.title,
@@ -251,8 +262,7 @@ const DocsByFtsAndPlatformAndSince = zql.Query(
     \\JOIN documents d ON f.uri = d.uri
     \\LEFT JOIN publications p ON d.publication_uri = p.uri
     \\WHERE documents_fts MATCH :query AND d.platform = :platform AND d.created_at >= :since
-    \\ORDER BY rank + COALESCE((julianday('now') - julianday(NULLIF(d.created_at, ''))) / 30.0, 120.0), d.uri LIMIT :limit
-);
+++ BY_DOC_SCORE);
 
 const DocsByTagAndPlatform = zql.Query(
     \\SELECT d.uri, d.did, d.title, '' as snippet,
@@ -279,8 +289,7 @@ const DocsByFtsAndTagAndPlatform = zql.Query(
     \\LEFT JOIN publications p ON d.publication_uri = p.uri
     \\JOIN document_tags dt ON d.uri = dt.document_uri
     \\WHERE documents_fts MATCH :query AND dt.tag = :tag AND d.platform = :platform
-    \\ORDER BY rank + COALESCE((julianday('now') - julianday(NULLIF(d.created_at, ''))) / 30.0, 120.0), d.uri LIMIT :limit
-);
+++ BY_DOC_SCORE);
 
 const DocsByPlatform = zql.Query(
     \\SELECT d.uri, d.did, d.title, '' as snippet,
@@ -340,7 +349,6 @@ const DocsByAuthorAndPlatform = zql.Query(
 
 // Find documents by their publication's base_path (subdomain search)
 // e.g., searching "gyst" finds all docs on gyst.leaflet.pub
-// Uses recency decay: recent docs rank higher than old ones with same match
 const DocsByPubBasePath = zql.Query(
     \\SELECT d.uri, d.did, d.title, '' as snippet,
     \\  d.created_at, d.rkey,
@@ -353,8 +361,7 @@ const DocsByPubBasePath = zql.Query(
     \\JOIN publications p ON d.publication_uri = p.uri
     \\JOIN publications_fts pf ON p.uri = pf.uri
     \\WHERE publications_fts MATCH :query
-    \\ORDER BY rank + COALESCE((julianday('now') - julianday(NULLIF(d.created_at, ''))) / 30.0, 120.0), d.uri LIMIT :limit
-);
+++ BY_PUBLICATION_RANK);
 
 const DocsByPubBasePathAndPlatform = zql.Query(
     \\SELECT d.uri, d.did, d.title, '' as snippet,
@@ -368,8 +375,7 @@ const DocsByPubBasePathAndPlatform = zql.Query(
     \\JOIN publications p ON d.publication_uri = p.uri
     \\JOIN publications_fts pf ON p.uri = pf.uri
     \\WHERE publications_fts MATCH :query AND d.platform = :platform
-    \\ORDER BY rank + COALESCE((julianday('now') - julianday(NULLIF(d.created_at, ''))) / 30.0, 120.0), d.uri LIMIT :limit
-);
+++ BY_PUBLICATION_RANK);
 
 const DocsByPubBasePathAndSince = zql.Query(
     \\SELECT d.uri, d.did, d.title, '' as snippet,
@@ -383,8 +389,7 @@ const DocsByPubBasePathAndSince = zql.Query(
     \\JOIN publications p ON d.publication_uri = p.uri
     \\JOIN publications_fts pf ON p.uri = pf.uri
     \\WHERE publications_fts MATCH :query AND d.created_at >= :since
-    \\ORDER BY rank + COALESCE((julianday('now') - julianday(NULLIF(d.created_at, ''))) / 30.0, 120.0), d.uri LIMIT :limit
-);
+++ BY_PUBLICATION_RANK);
 
 const DocsByPubBasePathAndPlatformAndSince = zql.Query(
     \\SELECT d.uri, d.did, d.title, '' as snippet,
@@ -398,8 +403,7 @@ const DocsByPubBasePathAndPlatformAndSince = zql.Query(
     \\JOIN publications p ON d.publication_uri = p.uri
     \\JOIN publications_fts pf ON p.uri = pf.uri
     \\WHERE publications_fts MATCH :query AND d.platform = :platform AND d.created_at >= :since
-    \\ORDER BY rank + COALESCE((julianday('now') - julianday(NULLIF(d.created_at, ''))) / 30.0, 120.0), d.uri LIMIT :limit
-);
+++ BY_PUBLICATION_RANK);
 
 // Every doc query above shares the same column projection. Picking one as
 // the canonical column-index source lets Doc.fromRow look up by name
@@ -493,7 +497,7 @@ const PubSearch = zql.Query(
     \\FROM publications_fts f
     \\JOIN publications p ON f.uri = p.uri
     \\WHERE publications_fts MATCH :query
-    \\ORDER BY rank + (julianday('now') - julianday(p.created_at)) / 30.0, p.uri LIMIT :limit
+    \\ORDER BY rank, p.uri LIMIT :limit
 );
 
 pub fn search(alloc: Allocator, query: []const u8, tag_filter: ?[]const u8, platform_filter: ?[]const u8, since_filter: ?[]const u8, author_filter: ?[]const u8, mode: SearchMode, options: Options) ![]const u8 {
@@ -923,23 +927,15 @@ fn searchKeyword(alloc: Allocator, query: []const u8, tag_filter: ?[]const u8, p
     return try output.toOwnedSlice();
 }
 
-/// Local SQLite search (FTS queries only, no vector similarity)
-/// Simplified version - just handles basic FTS query case to get started
-const LOCAL_DOC_RECENCY_ORDER = "ORDER BY rank + COALESCE((julianday('now') - julianday(NULLIF(d.created_at, ''))) / 30.0, 120.0), d.uri LIMIT ?";
-
-fn withLocalDocRecencyOrder(comptime sql: []const u8) []const u8 {
-    return sql ++ "\n" ++ LOCAL_DOC_RECENCY_ORDER;
-}
-
 fn rankedQuery(local: *db.LocalDb, comptime makeSql: anytype, comptime variant: []const u8, args: anytype) !db.LocalDb.Rows {
     if (local.has_search_rank) return local.query(makeSql("search_rank", variant), args);
     return local.query(makeSql("documents", variant), args);
 }
 
 // Two-phase keyword search over document content. The inner pass ranks every
-// FTS match (rank + recency + policy flags) inside the FTS index and keeps
-// the top candidate_limit rowids; the outer pass reads full document rows for
-// that set only, by rowid seek. There is exactly ONE MATCH: the snippet is
+// FTS match (score + policy flags) inside the FTS index and keeps the top
+// candidate_limit rowids; the outer pass reads full document rows for that
+// set only, by rowid seek. There is exactly ONE MATCH: the snippet is
 // built in Zig from the document's text (snippetFromContent) for the rows
 // that are emitted. The previous shape re-ran the MATCH in the outer query
 // so FTS5's snippet() had a cursor — `documents_fts MATCH ? AND rowid IN
@@ -957,9 +953,7 @@ fn localDocsFtsSql(comptime source: []const u8, comptime inner_extra_cond: []con
     \\  cand.score AS merge_score
     \\FROM (
     \\  SELECT f2.rowid AS rid,
-    \\    f2.rank + COALESCE((julianday('now') - julianday(NULLIF(d2.created_at, ''))) / 30.0, 120.0) AS score
-    \\  FROM documents_fts f2
-    ++ "  JOIN " ++ source ++
+    ++ " " ++ DOC_SCORE ++ " AS score\n  FROM documents_fts f2\n  JOIN " ++ source ++
         \\ d2 ON d2.rowid = f2.rowid
         \\  WHERE f2.documents_fts MATCH ?
     ++ inner_extra_cond ++ "\n" ++
@@ -995,15 +989,15 @@ fn localDocsAuthorFtsSql(comptime inner_extra_cond: []const u8) []const u8 {
     \\  COALESCE(p.name, '') as publication_name,
     \\  cand.score AS merge_score
     \\FROM (
-    \\  SELECT c.rid AS rid,
-    \\    c.rank + COALESCE((julianday('now') - julianday(NULLIF(d2.created_at, ''))) / 30.0, 120.0) AS score
+    \\  SELECT c.rid AS rid, c.score AS score
     \\  FROM (
-    \\    SELECT rowid AS rid, rank FROM documents_fts
-    \\    WHERE documents_fts MATCH ?
-    \\    AND +rowid IN (SELECT rowid FROM documents WHERE did = ?)
-    \\  ) c
-    \\  JOIN documents d2 ON d2.rowid = c.rid
-    \\  WHERE (? = '' OR d2.created_at >= ?)
+    \\    SELECT rowid AS rid,
+    ++ " " ++ DOC_SCORE ++ " AS score FROM documents_fts\n" ++
+        \\    WHERE documents_fts MATCH ?
+        \\    AND +rowid IN (SELECT rowid FROM documents WHERE did = ?)
+        \\  ) c
+        \\  JOIN documents d2 ON d2.rowid = c.rid
+        \\  WHERE (? = '' OR d2.created_at >= ?)
     ++ inner_extra_cond ++ "\n" ++
         \\  AND (d2.is_bridgyfed IS NULL OR d2.is_bridgyfed = 0) AND (d2.url_dead IS NULL OR d2.url_dead = 0)
         \\  ORDER BY score, c.rid LIMIT ?
@@ -1022,7 +1016,7 @@ const LOCAL_DOCS_AUTHOR_FTS_PLATFORM_SQL = localDocsAuthorFtsSql("\n  AND d2.pla
 fn localBasePathSql(comptime source: []const u8, comptime extra_cond: []const u8) []const u8 {
     return
     \\WITH candidates AS MATERIALIZED (
-    \\  SELECT d.rowid AS rid, rank + COALESCE((julianday('now') - julianday(NULLIF(d.created_at, ''))) / 30.0, 120.0) AS score
+    \\  SELECT d.rowid AS rid, rank
     \\  FROM publications_fts pf
     \\  JOIN publications p ON p.uri = pf.uri
     ++ "  JOIN " ++ source ++
@@ -1031,8 +1025,7 @@ fn localBasePathSql(comptime source: []const u8, comptime extra_cond: []const u8
     ++ extra_cond ++ "\n" ++
         \\  AND (? = '' OR d.created_at >= ?)
         \\  AND (d.is_bridgyfed IS NULL OR d.is_bridgyfed = 0) AND (d.url_dead IS NULL OR d.url_dead = 0)
-        \\  ORDER BY score, d.uri LIMIT ?
-        \\)
+    ++ "\n  ORDER BY " ++ PUBLICATION_ORDER ++ " LIMIT ?\n)\n" ++
         \\SELECT d.uri, d.did, d.title, '' as snippet,
         \\  d.created_at, d.rkey, p.base_path,
         \\  1 as has_publication, d.platform, COALESCE(d.path, '') as path,
@@ -1040,8 +1033,7 @@ fn localBasePathSql(comptime source: []const u8, comptime extra_cond: []const u8
         \\FROM candidates c
         \\JOIN documents d ON d.rowid = c.rid
         \\JOIN publications p ON p.uri = d.publication_uri
-        \\ORDER BY c.score, d.uri
-    ;
+    ++ "\nORDER BY " ++ PUBLICATION_ORDER;
 }
 
 // Author-scoped publication match, for the same reason as above: joining
@@ -1065,8 +1057,7 @@ fn localBasePathAuthorSql(comptime extra_cond: []const u8) []const u8 {
     \\WHERE d.did = ? AND (? = '' OR d.created_at >= ?)
     ++ extra_cond ++ "\n" ++
         \\AND (d.is_bridgyfed IS NULL OR d.is_bridgyfed = 0) AND (d.url_dead IS NULL OR d.url_dead = 0)
-        \\ORDER BY m.rank + COALESCE((julianday('now') - julianday(NULLIF(d.created_at, ''))) / 30.0, 120.0), d.uri LIMIT ?
-    ;
+    ++ "\nORDER BY " ++ PUBLICATION_ORDER ++ " LIMIT ?";
 }
 
 // Args: (fts_query, author, since, since, candidate_limit); the platform
@@ -1077,14 +1068,12 @@ const LOCAL_BASE_PATH_AUTHOR_PLATFORM_SQL = localBasePathAuthorSql("\nAND d.plat
 /// Bounded candidate pass for unfiltered searches. The two-phase query above
 /// still probes the covering index once per FTS match, which for common words
 /// is corpus-proportional ("what" = 24.6k of 71k docs; 7.4s in prod,
-/// 2026-08-13). Phase 0 here lets FTS5 rank all matches by bm25 entirely
-/// inside its own index (posting-list scan, no per-row table probes) and
-/// keeps a generous top-K; only that bounded set gets covering-index probes for
-/// the recency + policy re-rank. Trade-off: recency can only promote docs
-/// out of the bm25 top-K, so a stale-but-fresh doc below it is missed — K is
-/// 24x the final candidate set, and docs newer than the snapshot come from
-/// the overlay regardless. Used only when author/since/platform are empty
-/// (filters must see the full match set; filtered queries keep the old shape).
+/// 2026-08-13). Here FTS5 scores all matches entirely inside its own index
+/// (posting-list scan, no per-row table probes) and only the top K get
+/// covering-index probes for the policy flags. The score is the final order,
+/// so K only has to leave room for the rows the policy drops. Used only when
+/// author/since/platform are empty (filters must see the full match set;
+/// filtered queries keep the old shape).
 const CANDIDATE_PREFILTER_K: usize = 2000;
 
 fn localDocsPrefilterSql(comptime source: []const u8, comptime snippet_col: []const u8) []const u8 {
@@ -1097,10 +1086,11 @@ fn localDocsPrefilterSql(comptime source: []const u8, comptime snippet_col: []co
         \\  COALESCE(p.name, '') as publication_name,
         \\  cand.score AS merge_score
         \\FROM (
-        \\  SELECT c.rid AS rid,
-        \\    c.rank + COALESCE((julianday('now') - julianday(NULLIF(d2.created_at, ''))) / 30.0, 120.0) AS score
-        \\  FROM (SELECT rowid AS rid, rank FROM documents_fts WHERE documents_fts MATCH ? ORDER BY rank LIMIT ?) c
-    ++ "  JOIN " ++ source ++
+        \\  SELECT c.rid AS rid, c.score AS score
+        \\  FROM (SELECT rowid AS rid,
+    ++ " " ++ DOC_SCORE ++ " AS score FROM documents_fts\n" ++
+        \\    WHERE documents_fts MATCH ? ORDER BY score LIMIT ?) c JOIN
+    ++ " " ++ source ++
         \\ d2 ON d2.rowid = c.rid
         \\  WHERE (d2.is_bridgyfed IS NULL OR d2.is_bridgyfed = 0) AND (d2.url_dead IS NULL OR d2.url_dead = 0)
         \\  ORDER BY score, c.rid LIMIT ?
@@ -1151,25 +1141,25 @@ const LOCAL_TAG_BROWSE_SQL =
     \\LIMIT ?
 ;
 
-// FTS text within a tag: the standard BM25 + recency ranking (text relevance
-// stays primary; the recommend lift is the tag-BROWSE ranking), restricted to
-// the tag's documents. The tag restriction is an IN subquery, NOT a join —
-// a join let SQLite drive from the tag index and probe FTS per row, which
-// took ~8s on the real corpus (2026-08-04). The FTS index must drive.
+// FTS text within a tag: the standard document score (the recommend lift is
+// the tag-BROWSE ranking), restricted to the tag's documents. The tag
+// restriction is an IN subquery, NOT a join — a join let SQLite drive from the
+// tag index and probe FTS per row, which took ~8s on the real corpus
+// (2026-08-04). The FTS index must drive.
 fn localTagFtsSql(comptime compact: bool) []const u8 {
     // Unary + keeps FTS5 from turning IN into one MATCH probe per tagged row.
     const restriction = if (compact)
         " AND +f.rowid IN (SELECT doc_id FROM document_tag_ids WHERE tag = ?) "
     else
         " AND d.uri IN (SELECT document_uri FROM document_tags WHERE tag = ?) ";
-    return withLocalDocRecencyOrder(
-        \\SELECT d.uri, d.did, d.title,
-        \\  snippet(documents_fts, 2, '', '', '...', 32) as snippet,
-        \\  d.created_at, d.rkey, d.base_path, d.has_publication,
-        \\  d.platform, COALESCE(d.path, '') as path,
-        \\  COALESCE(d.cover_image, '') as cover_image,
-        \\  COALESCE(p.name, '') as publication_name,
-        \\  rank + COALESCE((julianday('now') - julianday(NULLIF(d.created_at, ''))) / 30.0, 120.0) AS merge_score
+    return
+    \\SELECT d.uri, d.did, d.title,
+    \\  snippet(documents_fts, 2, '', '', '...', 32) as snippet,
+    \\  d.created_at, d.rkey, d.base_path, d.has_publication,
+    \\  d.platform, COALESCE(d.path, '') as path,
+    \\  COALESCE(d.cover_image, '') as cover_image,
+    \\  COALESCE(p.name, '') as publication_name,
+    ++ " " ++ DOC_SCORE ++ " AS merge_score\n" ++
         \\FROM documents_fts f
         \\JOIN documents d ON d.rowid = f.rowid
         \\LEFT JOIN publications p ON d.publication_uri = p.uri
@@ -1178,17 +1168,18 @@ fn localTagFtsSql(comptime compact: bool) []const u8 {
         \\AND (? = '' OR d.platform = ?) AND (? = '' OR d.did = ?)
         \\AND (? = '' OR d.created_at >= ?)
         \\AND (d.is_bridgyfed IS NULL OR d.is_bridgyfed = 0) AND (d.url_dead IS NULL OR d.url_dead = 0)
-    );
+        \\ORDER BY merge_score, d.uri LIMIT ?
+    ;
 }
 
 // ---------------------------------------------------------------------------
 // Live-overlay merge (docs/scaling-plan.md, typeahead's snapshot+overlay
 // design). The overlay holds docs newer than the adopted snapshot's watermark;
-// serving interleaves overlay hits with snapshot hits on the SAME score
-// expression (bm25 rank + recency). BM25 from two FTS tables is not one scale
-// in general, but ranking is recency-dominant and overlay rows are at most one
-// build-cadence old, so recency dominates exactly where it must. Every column
-// index matches docCol's projection; merge_score rides as a 13th column.
+// serving interleaves overlay hits with snapshot hits on the same docScore.
+// bm25 counts how rare a word is in its own table, and the overlay is small,
+// so a new document can rank too low until the next snapshot holds it.
+// Every column index matches docCol's projection; merge_score rides as a 13th
+// column.
 const DOC_MERGE_SCORE_COL = 12;
 
 const OVERLAY_DOCS_FTS_SQL =
@@ -1198,7 +1189,7 @@ const OVERLAY_DOCS_FTS_SQL =
     \\  d.platform, COALESCE(d.path, '') as path,
     \\  COALESCE(d.cover_image, '') as cover_image,
     \\  COALESCE(d.publication_name, '') as publication_name,
-    \\  rank + COALESCE((julianday('now') - julianday(NULLIF(d.created_at, ''))) / 30.0, 120.0) AS merge_score
+++ " " ++ docScore("overlay_fts") ++ " AS merge_score\n" ++
     \\FROM overlay_fts f
     \\JOIN documents_overlay d ON f.uri = d.uri
     \\WHERE overlay_fts MATCH ? AND d.deleted = 0
@@ -1235,7 +1226,7 @@ const OVERLAY_TAG_FTS_SQL =
     \\  d.platform, COALESCE(d.path, '') as path,
     \\  COALESCE(d.cover_image, '') as cover_image,
     \\  COALESCE(d.publication_name, '') as publication_name,
-    \\  rank + COALESCE((julianday('now') - julianday(NULLIF(d.created_at, ''))) / 30.0, 120.0) AS merge_score
+++ " " ++ docScore("overlay_fts") ++ " AS merge_score\n" ++
     \\FROM overlay_fts f
     \\JOIN documents_overlay d ON f.uri = d.uri
     \\WHERE overlay_fts MATCH ?
@@ -1639,11 +1630,28 @@ fn searchLocal(alloc: Allocator, local: *db.LocalDb, query: []const u8, tag_filt
     return try output.toOwnedSlice();
 }
 
-test "local document queries share the Turso recency ranking" {
-    const sql = withLocalDocRecencyOrder("SELECT * FROM documents d");
-    try std.testing.expect(std.mem.endsWith(u8, sql, LOCAL_DOC_RECENCY_ORDER));
-    try std.testing.expect(std.mem.find(u8, sql, "julianday(NULLIF(d.created_at") != null);
-    try std.testing.expect(std.mem.find(u8, sql, "COALESCE") != null);
+test "every text query orders documents by the one score, never by age" {
+    inline for (.{
+        DocsByFts.positional,                       DocsByFtsAndTag.positional,
+        DocsByFtsAndSince.positional,               DocsByFtsAndPlatform.positional,
+        DocsByFtsAndPlatformAndSince.positional,    DocsByFtsAndTagAndPlatform.positional,
+        localDocsFtsSql("search_rank", ""),         LOCAL_DOCS_AUTHOR_FTS_SQL,
+        localDocsPrefilterSql("search_rank", "''"), localTagFtsSql(true),
+        localTagFtsSql(false),                      OVERLAY_DOCS_FTS_SQL,
+        OVERLAY_TAG_FTS_SQL,
+    }) |sql| {
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, sql, "_fts, 0, 2, 1)"));
+        try std.testing.expect(std.mem.find(u8, sql, "julianday") == null);
+    }
+    inline for (.{
+        DocsByPubBasePath.positional,         DocsByPubBasePathAndPlatform.positional,
+        DocsByPubBasePathAndSince.positional, DocsByPubBasePathAndPlatformAndSince.positional,
+        localBasePathSql("search_rank", ""),  LOCAL_BASE_PATH_AUTHOR_SQL,
+        PubSearch.positional,
+    }) |sql| {
+        try std.testing.expect(std.mem.find(u8, sql, "ORDER BY rank") != null);
+        try std.testing.expect(std.mem.find(u8, sql, "julianday") == null);
+    }
 }
 
 fn getDocQuerySql(has_query: bool, has_tag: bool, has_platform: bool, has_since: bool) ?[]const u8 {
@@ -2839,7 +2847,7 @@ test "local tag browse: recommend-lifted ranking, correct order at corpus scale"
     const first_plain = std.mem.find(u8, out, "at://doc/") orelse out.len;
     try std.testing.expect(id_ < first_plain);
 
-    // --- FTS text within the tag: BM25 + recency, restricted to tagged docs ---
+    // --- FTS text within the tag: the document score, restricted to tagged docs ---
     var fts_best_us: i64 = std.math.maxInt(i64);
     var fts_out: []const u8 = "";
     var fts_run: usize = 0;
@@ -2851,13 +2859,15 @@ test "local tag browse: recommend-lifted ranking, correct order at corpus scale"
     }
     std.debug.print("local fts+tag over 60k docs: best of 5 = {d} us\n", .{fts_best_us});
 
-    // only the four probes match 'probe'; equal BM25 -> recency decides: B, D, A, C
+    // only the four probes match 'probe'; they score the same whatever their
+    // age or recommends, so uri decides
     try std.testing.expect(std.mem.find(u8, fts_out, "at://doc/") == null);
-    const fb = std.mem.find(u8, fts_out, "at://probe/B").?;
-    const fd = std.mem.find(u8, fts_out, "at://probe/D").?;
-    const fa = std.mem.find(u8, fts_out, "at://probe/A").?;
-    const fc = std.mem.find(u8, fts_out, "at://probe/C").?;
-    try std.testing.expect(fb < fd and fd < fa and fa < fc);
+    var last: usize = 0;
+    inline for (.{ "A", "B", "C", "D" }) |probe| {
+        const at = std.mem.find(u8, fts_out, "at://probe/" ++ probe).?;
+        try std.testing.expect(at > last);
+        last = at;
+    }
 
     {
         const w = try zqlite.open(zpath.ptr, zqlite.OpenFlags.ReadWrite);
@@ -2954,7 +2964,7 @@ test "keyword doc search: candidate pass probes documents by rowid, never a scan
         try w.exec(
             \\INSERT INTO documents (uri, did, rkey, title, content, created_at, platform, publication_uri, base_path, has_publication, path, cover_image)
             \\VALUES ('at://doc/4', 'did:plc:a', 'r4', 'issue four', 'plain words', datetime('now', '-4 days'), 'leaflet', 'at://pub/w', 'weekly.example', 1, '', ''),
-            \\       ('at://doc/5', 'did:plc:b', 'r5', 'guest issue', 'plain words', datetime('now', '-5 days'), 'leaflet', 'at://pub/w', 'weekly.example', 1, '', '')
+            \\       ('at://doc/5', 'did:plc:b', 'r5', 'guest issue', 'plain words', datetime('now', '-3 days'), 'leaflet', 'at://pub/w', 'weekly.example', 1, '', '')
         , .{});
     }
 
@@ -3091,6 +3101,8 @@ test "keyword doc search: candidate pass probes documents by rowid, never a scan
     try std.testing.expect(std.mem.find(u8, out, "at://doc/1") != null);
     try std.testing.expect(std.mem.find(u8, out, "\"snippet\":\"a body about atproto\"") != null);
     try std.testing.expect(std.mem.find(u8, out, "at://doc/2") == null);
+    // documents matched only by their publication's name come newest first
+    try std.testing.expect(std.mem.find(u8, out, "at://doc/5").? < std.mem.find(u8, out, "at://doc/4").?);
     // author scope returns only that author's matches, with or without platform
     const out_author = try searchLocal(arena.allocator(), &ldb, "atproto", null, null, null, "did:plc:a", .{ .include_undiscoverable = true, .show_labeled = true });
     try std.testing.expect(std.mem.find(u8, out_author, "at://doc/1") != null);
@@ -3223,7 +3235,7 @@ test "overlay merge: fresh docs appear, overlay wins on uri, tombstones suppress
         try w.exec("CREATE VIRTUAL TABLE publications_fts USING fts5(uri UNINDEXED, name, description, base_path)", .{});
         try w.exec(
             \\INSERT INTO documents (uri, did, rkey, title, content, created_at, platform, base_path, has_publication, path, cover_image)
-            \\VALUES ('at://doc/old', 'did:plc:a', 'r1', 'atproto archives', 'old atproto writing', datetime('now', '-30 days'), 'other', '', 0, '', ''),
+            \\VALUES ('at://doc/old', 'did:plc:a', 'r1', 'atproto archives', 'old atproto writing', '2003-01-01T00:00:00', 'other', '', 0, '', ''),
             \\       ('at://doc/shadowed', 'did:plc:b', 'r2', 'atproto draft stale', 'stale snapshot body', datetime('now', '-10 days'), 'other', '', 0, '', ''),
             \\       ('at://doc/gone', 'did:plc:c', 'r3', 'atproto deleted post', 'was deleted after the build', datetime('now', '-5 days'), 'other', '', 0, '', '')
         , .{});
@@ -3303,6 +3315,26 @@ test "overlay merge: fresh docs appear, overlay wins on uri, tombstones suppress
     try std.testing.expect(std.mem.find(u8, merged, "at://doc/gone") == null);
     // exactly one row for the shadowed uri
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, merged, "at://doc/shadowed"));
+
+    // text search ranks relevance alone: a 2003 title match in the snapshot
+    // beats a new passing mention in the overlay
+    try ov.upsert(mkdoc.d("at://doc/mention", "weekly links and other things", "somebody mentioned archives in passing this week", "2026-08-12T00:00:00"));
+    const titled = try searchLocal(arena.allocator(), &ldb, "archives", null, null, null, null, .{
+        .include_undiscoverable = true,
+        .show_labeled = true,
+        .use_overlay = true,
+    });
+    try std.testing.expect(std.mem.find(u8, titled, "at://doc/old").? < std.mem.find(u8, titled, "at://doc/mention").?);
+
+    // the same words count for more in the title than in the body
+    try ov.upsert(mkdoc.d("at://doc/a-body", "plain words", "kayak notes", "2026-08-12T00:00:00"));
+    try ov.upsert(mkdoc.d("at://doc/z-title", "kayak notes", "plain words", "2026-08-12T00:00:00"));
+    const weighted = try searchLocal(arena.allocator(), &ldb, "kayak", null, null, null, null, .{
+        .include_undiscoverable = true,
+        .show_labeled = true,
+        .use_overlay = true,
+    });
+    try std.testing.expect(std.mem.find(u8, weighted, "at://doc/z-title").? < std.mem.find(u8, weighted, "at://doc/a-body").?);
 
     // overlay OFF: snapshot-only serving unchanged (gate works)
     const plain = try searchLocal(arena.allocator(), &ldb, "atproto", null, null, null, null, .{
