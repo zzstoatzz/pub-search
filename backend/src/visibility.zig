@@ -26,7 +26,6 @@
 
 const std = @import("std");
 const mem = std.mem;
-const Allocator = mem.Allocator;
 const Io = std.Io;
 const logfire = @import("logfire");
 const db = @import("db.zig");

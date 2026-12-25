@@ -18,7 +18,6 @@ const label_mod = @import("label.zig");
 const Label = label_mod.Label;
 
 const Allocator = std.mem.Allocator;
-const log = std.log.scoped(.labeler_store);
 
 pub const StoredLabel = struct {
     seq: i64,

@@ -41,7 +41,6 @@ const mem = std.mem;
 const json = std.json;
 const Allocator = mem.Allocator;
 const Io = std.Io;
-const zat = @import("zat");
 const jetstream = @import("jetstream");
 const logfire = @import("logfire");
 const telemetry = @import("telemetry.zig");

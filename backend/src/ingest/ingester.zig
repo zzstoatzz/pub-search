@@ -88,13 +88,6 @@ pub const IngesterRecord = struct {
     }
 };
 
-/// Leaflet publication fields
-const LeafletPublication = struct {
-    name: []const u8,
-    description: ?[]const u8 = null,
-    base_path: ?[]const u8 = null,
-};
-
 /// Shared record dispatch: both wire protocols (/channel frames and jetstream
 /// events) normalize into an IngesterRecord + optional inner record value and
 /// land here, so the two ingest sources index identically by construction.
