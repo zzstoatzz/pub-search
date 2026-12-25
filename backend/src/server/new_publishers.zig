@@ -94,7 +94,7 @@ pub fn tidMicros(rkey: []const u8) ?i64 {
     if (rkey.len != 13) return null;
     var v: u64 = 0;
     for (rkey, 0..) |c, i| {
-        const digit = std.mem.indexOfScalar(u8, TID_ALPHABET, c) orelse return null;
+        const digit = std.mem.findScalar(u8, TID_ALPHABET, c) orelse return null;
         if (i == 0 and digit >= 16) return null; // top bit of a TID is always 0
         v = (v << 5) | digit;
     }
@@ -282,7 +282,7 @@ fn compute(alloc: Allocator, local: *db.LocalDb, now_us: i64) !Board {
 fn firstSighting(alloc: Allocator, seen: *std.StringHashMapUnmanaged(void), kind: u8, idx: u32, actor: []const u8, author: []const u8) !bool {
     if (actor.len == 0 or std.mem.eql(u8, actor, author)) return false;
     var buf: [320]u8 = undefined;
-    const key = std.fmt.bufPrint(&buf, "{c}{d}:{s}", .{ kind, idx, actor }) catch return false;
+    const key = std.mem.print(&buf, "{c}{d}:{s}", .{ kind, idx, actor }) catch return false;
     const gop = try seen.getOrPut(alloc, key);
     if (gop.found_existing) return false;
     gop.key_ptr.* = try alloc.dupe(u8, key);
@@ -352,7 +352,7 @@ fn isoFromMicros(alloc: Allocator, us: i64) ![]const u8 {
     const year_day = es.getEpochDay().calculateYearDay();
     const month_day = year_day.calculateMonthDay();
     const clock = es.getDaySeconds();
-    return std.fmt.allocPrint(alloc, "{d:0>4}-{d:0>2}-{d:0>2}T{d:0>2}:{d:0>2}:{d:0>2}Z", .{
+    return alloc.print("{d:0>4}-{d:0>2}-{d:0>2}T{d:0>2}:{d:0>2}:{d:0>2}Z", .{
         year_day.year,
         month_day.month.numeric(),
         @as(u8, month_day.day_index) + 1,
@@ -655,7 +655,7 @@ test "new publishers: who counts as new, how they rank, what is hidden" {
                 var tid_buf: [13]u8 = undefined;
                 const rkey = d.rkey orelse tidFromMicros(&tid_buf, now_us - d.days_ago * DAY_US + serial);
                 const created_days = d.created_days_ago orelse d.days_ago;
-                const sql = try std.fmt.allocPrintSentinel(alloc, "INSERT INTO documents (uri, did, rkey, title, created_at, publication_uri, platform, path, base_path, has_publication, is_bridgyfed, url_dead, content) " ++
+                const sql = try alloc.printSentinel("INSERT INTO documents (uri, did, rkey, title, created_at, publication_uri, platform, path, base_path, has_publication, is_bridgyfed, url_dead, content) " ++
                     "VALUES ('at://{s}/site.standard.document/{s}', '{s}', '{s}', '{s}', datetime('now', '-{d} days'), '', 'other', '', '', 0, 0, {d}, '')", .{ d.did, rkey, d.did, rkey, d.title, created_days, @intFromBool(d.dead) }, 0);
                 try w.execDynamic(sql, .{});
             }
@@ -677,7 +677,7 @@ test "new publishers: who counts as new, how they rank, what is hidden" {
                 &.{"did:plc:selfie"};
             for (fans) |fan| {
                 rec += 1;
-                const sql = try std.fmt.allocPrintSentinel(alloc, "INSERT INTO recommends VALUES ('at://{s}/site.standard.graph.recommend/r{d}', '{s}', 'r{d}', '{s}', '', '')", .{ fan, rec, fan, rec, target[0] }, 0);
+                const sql = try alloc.printSentinel("INSERT INTO recommends VALUES ('at://{s}/site.standard.graph.recommend/r{d}', '{s}', 'r{d}', '{s}', '', '')", .{ fan, rec, fan, rec, target[0] }, 0);
                 try w.execDynamic(sql, .{});
             }
         }
@@ -753,7 +753,7 @@ test "new publishers: who counts as new, how they rank, what is hidden" {
         var plan = try ldb.query("EXPLAIN QUERY PLAN " ++ SCAN_SQL, .{});
         defer plan.deinit();
         const detail = (try plan.next()).?.text(3);
-        try t.expect(std.mem.indexOf(u8, detail, "COVERING INDEX") != null);
+        try t.expect(std.mem.find(u8, detail, "COVERING INDEX") != null);
     }
 }
 
@@ -767,7 +767,7 @@ test "shared board keeps the previous generation on failure and owns every respo
             errdefer g.deinit();
             for (std.enums.values(View), 0..) |view, v| {
                 for (std.enums.values(Window), 0..) |window, w| {
-                    g.bodies[v][w] = try std.fmt.allocPrint(g.storage.allocator(), "{s}/{s}", .{ view.slug(), window.slug() });
+                    g.bodies[v][w] = try g.storage.allocator().print("{s}/{s}", .{ view.slug(), window.slug() });
                 }
             }
             return g;
@@ -790,7 +790,7 @@ test "shared board keeps the previous generation on failure and owns every respo
             defer t.allocator.free(bytes);
             try c.refresh(io, true, Fake.good);
             var buf: [40]u8 = undefined;
-            try t.expectEqualStrings(try std.fmt.bufPrint(&buf, "{s}/{s}", .{ view.slug(), window.slug() }), bytes);
+            try t.expectEqualStrings(try std.mem.print(&buf, "{s}/{s}", .{ view.slug(), window.slug() }), bytes);
         }
     }
 }

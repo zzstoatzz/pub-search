@@ -63,7 +63,7 @@ pub fn token(io: Io) u64 {
 
 /// Render the current token as an ETag value into `buf`.
 pub fn etag(io: Io, buf: []u8) []const u8 {
-    return std.fmt.bufPrint(buf, "\"ps-{x}\"", .{token(io)}) catch "\"ps\"";
+    return std.mem.print(buf, "\"ps-{x}\"", .{token(io)}) catch "\"ps\"";
 }
 
 fn ensureLocked(alloc: std.mem.Allocator) *std.StringHashMap(Entry) {

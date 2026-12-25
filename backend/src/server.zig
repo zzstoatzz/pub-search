@@ -131,7 +131,7 @@ pub fn handleConnection(stream: Io.net.Stream, io: Io, accepted_at: i64) void {
 }
 
 fn isActivityPoll(target: []const u8) bool {
-    const path = if (mem.indexOf(u8, target, "?")) |qi| target[0..qi] else target;
+    const path = if (mem.find(u8, target, "?")) |qi| target[0..qi] else target;
     return mem.eql(u8, path, "/activity");
 }
 
@@ -164,7 +164,7 @@ fn handleRequest(server: *http.Server, request: *http.Server.Request, io: Io) !v
         return;
     }
 
-    const path = if (mem.indexOf(u8, target, "?")) |qi| target[0..qi] else target;
+    const path = if (mem.find(u8, target, "?")) |qi| target[0..qi] else target;
 
     if (mem.startsWith(u8, path, "/search")) {
         try handleSearch(request, target, io);
@@ -246,12 +246,12 @@ fn handleSearch(request: *http.Server.Request, target: []const u8, io: Io) !void
     // purpose — they'd drown the p50 the alerting watches.
     var etag_buf: [64]u8 = undefined;
     const etag_val = memo.etag(io, &etag_buf);
-    const memo_eligible = mem.indexOf(u8, target, "overlay=") == null;
+    const memo_eligible = mem.find(u8, target, "overlay=") == null;
     if (memo_eligible) {
         var hdrs = request.iterateHeaders();
         while (hdrs.next()) |h| {
             if (std.ascii.eqlIgnoreCase(h.name, "if-none-match") and
-                mem.indexOf(u8, h.value, etag_val) != null)
+                mem.find(u8, h.value, etag_val) != null)
             {
                 logfire.counter("search.etag_304", 1);
                 try request.respond("", .{
@@ -633,9 +633,9 @@ fn getPopular(alloc: Allocator, limit: usize) ![]const u8 {
     errdefer output.deinit();
 
     var lim_buf: [8]u8 = undefined;
-    const limit_str = std.fmt.bufPrint(&lim_buf, "{d}", .{limit}) catch "5";
+    const limit_str = mem.print(&lim_buf, "{d}", .{limit}) catch "5";
     var win_buf: [16]u8 = undefined;
-    const window_str = std.fmt.bufPrint(&win_buf, "{d}", .{POPULAR_WINDOW_SECS}) catch "604800";
+    const window_str = mem.print(&win_buf, "{d}", .{POPULAR_WINDOW_SECS}) catch "604800";
 
     // Propagate query failures: the cache refresh path (refreshPopular) must
     // see the error so WindowedJsonCache keeps the previous good body rather
@@ -960,10 +960,10 @@ fn parseQueryParam(alloc: std.mem.Allocator, target: []const u8, param: []const 
     const patterns = [_][]const u8{ "?", "&" };
     for (patterns) |prefix| {
         var search_buf: [QUERY_PARAM_BUF_SIZE]u8 = undefined;
-        const search_str = std.fmt.bufPrint(&search_buf, "{s}{s}=", .{ prefix, param }) catch continue;
-        if (mem.indexOf(u8, target, search_str)) |idx| {
+        const search_str = mem.print(&search_buf, "{s}{s}=", .{ prefix, param }) catch continue;
+        if (mem.find(u8, target, search_str)) |idx| {
             const encoded = target[idx + search_str.len ..];
-            const end = mem.indexOf(u8, encoded, "&") orelse encoded.len;
+            const end = mem.find(u8, encoded, "&") orelse encoded.len;
             const query_encoded = encoded[0..end];
             const buf = try alloc.dupe(u8, query_encoded);
             // decode + as space (form-urlencoded), then percent-decode
@@ -1106,7 +1106,7 @@ fn handleLabel(request: *http.Server.Request, target: []const u8) !void {
         if (neg) classifier.markNegated(did) else classifier.markLabeled(did);
     }
 
-    const body = try std.fmt.allocPrint(alloc, "{{\"ok\":true,\"seq\":{d},\"did\":\"{s}\",\"val\":\"{s}\",\"neg\":{}}}", .{ seq, did, val, neg });
+    const body = try alloc.print("{{\"ok\":true,\"seq\":{d},\"did\":\"{s}\",\"val\":\"{s}\",\"neg\":{}}}", .{ seq, did, val, neg });
     try request.respond(body, .{ .extra_headers = json_hdr });
 }
 
@@ -1188,7 +1188,7 @@ fn handleBackfill(request: *http.Server.Request, target: []const u8, io: Io) !vo
         };
         thread.detach();
 
-        const body = try std.fmt.allocPrint(alloc, "{{\"did\":\"{s}\",\"status\":\"accepted\"}}", .{did});
+        const body = try alloc.print("{{\"did\":\"{s}\",\"status\":\"accepted\"}}", .{did});
         try request.respond(body, .{
             .status = .accepted,
             .extra_headers = &.{.{ .name = "content-type", .value = "application/json" }},
@@ -1197,7 +1197,7 @@ fn handleBackfill(request: *http.Server.Request, target: []const u8, io: Io) !vo
     }
 
     const counts = ingest.ingester.backfillRepo(alloc, io, did, collection) catch |err| {
-        const body = try std.fmt.allocPrint(alloc, "{{\"error\":\"backfill failed: {s}\"}}", .{@errorName(err)});
+        const body = try alloc.print("{{\"error\":\"backfill failed: {s}\"}}", .{@errorName(err)});
         try request.respond(body, .{
             .status = .internal_server_error,
             .extra_headers = &.{.{ .name = "content-type", .value = "application/json" }},
@@ -1205,8 +1205,7 @@ fn handleBackfill(request: *http.Server.Request, target: []const u8, io: Io) !vo
         return;
     };
 
-    const body = try std.fmt.allocPrint(
-        alloc,
+    const body = try alloc.print(
         "{{\"did\":\"{s}\",\"documents\":{d},\"publications\":{d},\"recommends\":{d},\"subscriptions\":{d},\"skipped\":{d}}}",
         .{ did, counts.documents, counts.publications, counts.recommends, counts.subscriptions, counts.skipped },
     );
@@ -1279,13 +1278,12 @@ fn handleReconcileDocument(request: *http.Server.Request, target: []const u8, io
         action,
         observe_classifier,
     ) catch |err| {
-        const body = try std.fmt.allocPrint(alloc, "{{\"error\":\"{s}\"}}", .{@errorName(err)});
+        const body = try alloc.print("{{\"error\":\"{s}\"}}", .{@errorName(err)});
         try request.respond(body, .{ .status = .service_unavailable, .extra_headers = json_hdr });
         return;
     };
     const cid = result.source_cid orelse "";
-    const body = try std.fmt.allocPrint(
-        alloc,
+    const body = try alloc.print(
         "{{\"outcome\":\"{s}\",\"source_cid\":\"{s}\"}}",
         .{ @tagName(result.outcome), cid },
     );
@@ -1301,7 +1299,7 @@ fn handleSnapshot(request: *http.Server.Request, io: Io) !void {
     const alloc = arena.allocator();
 
     const live = if (std.c.getenv("LOCAL_DB_PATH")) |p| std.mem.span(p) else "/data/local.db";
-    const sidecar = try std.fmt.allocPrint(alloc, "{s}.manifest.json", .{live});
+    const sidecar = try alloc.print("{s}.manifest.json", .{live});
 
     const file = Io.Dir.openFileAbsolute(io, sidecar, .{}) catch {
         try request.respond("{\"error\":\"no snapshot manifest (pre-adoption replica)\"}", .{
@@ -1801,7 +1799,7 @@ fn resolveHandle(alloc: std.mem.Allocator, handle: []const u8, io: Io) ![]const 
 // body is the DID as plain text. Covers bsky.social handles (no DNS TXT).
 fn resolveHandleWellKnown(alloc: Allocator, handle: []const u8, io: Io) ![]const u8 {
     var url_buf: [256]u8 = undefined;
-    const url = try std.fmt.bufPrint(&url_buf, "https://{s}/.well-known/atproto-did", .{handle});
+    const url = try mem.print(&url_buf, "https://{s}/.well-known/atproto-did", .{handle});
 
     var client: http.Client = .{ .allocator = alloc, .io = io };
     defer client.deinit();
@@ -1826,7 +1824,7 @@ fn resolveHandleWellKnown(alloc: Allocator, handle: []const u8, io: Io) ![]const
 // the parse (the root cause of dropped author filters for dholms.at et al).
 fn resolveHandleDoh(alloc: Allocator, handle: []const u8, io: Io) ![]const u8 {
     var url_buf: [256]u8 = undefined;
-    const url = try std.fmt.bufPrint(
+    const url = try mem.print(
         &url_buf,
         "https://cloudflare-dns.com/dns-query?name=_atproto.{s}&type=TXT",
         .{handle},
@@ -1910,7 +1908,7 @@ fn handleActivity(request: *http.Server.Request, io: Io) !void {
             buf[pos] = ',';
             pos += 1;
         }
-        const written = std.fmt.bufPrint(buf[pos..], "{d}", .{c}) catch return;
+        const written = mem.print(buf[pos..], "{d}", .{c}) catch return;
         pos += written.len;
     }
     buf[pos] = ']';
@@ -1977,7 +1975,7 @@ test "rejectUnframedBody: bodiless POST gets 411 instead of reaching a handler" 
     var unframed_request = try unframed_server.receiveHead();
     try std.testing.expect(rejectUnframedBody(&unframed_request));
     try std.testing.expect(mem.startsWith(u8, unframed_out.buffered(), "HTTP/1.1 411 "));
-    try std.testing.expect(mem.indexOf(u8, unframed_out.buffered(), "connection: close") != null);
+    try std.testing.expect(mem.find(u8, unframed_out.buffered(), "connection: close") != null);
 
     inline for (.{
         "GET /search HTTP/1.1\r\nHost: x\r\n\r\n",

@@ -215,7 +215,7 @@ fn refreshCachedStats(c: *db.Client) void {
 fn syncStatsDelta(c: *db.Client, searches: i64, errors: i64, cache_hits: i64, cache_misses: i64) void {
     // build SQL with values embedded (safe - these are i64, not user input)
     var sql_buf: [512]u8 = undefined;
-    const sql = std.fmt.bufPrint(&sql_buf,
+    const sql = std.mem.print(&sql_buf,
         \\UPDATE stats SET
         \\  total_searches = total_searches + {d},
         \\  total_errors = total_errors + {d},

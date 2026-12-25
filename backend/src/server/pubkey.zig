@@ -26,10 +26,10 @@ pub const Parsed = struct { did: []const u8, rkey: []const u8 };
 pub fn parse(uri: []const u8) ?Parsed {
     if (!std.mem.startsWith(u8, uri, "at://")) return null;
     const rest = uri["at://".len..];
-    const slash1 = std.mem.indexOfScalar(u8, rest, '/') orelse return null;
+    const slash1 = std.mem.findScalar(u8, rest, '/') orelse return null;
     const did = rest[0..slash1];
     const after = rest[slash1 + 1 ..];
-    const last_slash = std.mem.lastIndexOfScalar(u8, after, '/') orelse return null;
+    const last_slash = std.mem.findScalarLast(u8, after, '/') orelse return null;
     const rkey = after[last_slash + 1 ..];
     if (did.len == 0 or rkey.len == 0) return null;
     return .{ .did = did, .rkey = rkey };

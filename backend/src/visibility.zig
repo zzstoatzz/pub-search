@@ -365,7 +365,7 @@ pub fn urisShareOneDid(uris: []const []const u8) bool {
     var first: ?[]const u8 = null;
     for (uris) |uri| {
         const rest = if (mem.startsWith(u8, uri, "at://")) uri["at://".len..] else uri;
-        const slash = mem.indexOfScalar(u8, rest, '/') orelse return false;
+        const slash = mem.findScalar(u8, rest, '/') orelse return false;
         const did = rest[0..slash];
         if (first) |f| {
             if (!mem.eql(u8, f, did)) return false;

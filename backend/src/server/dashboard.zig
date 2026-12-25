@@ -557,7 +557,7 @@ fn timelineKey(slot: TimelineSlot) []const u8 {
 pub fn storeSnapshotAggregates(alloc: Allocator, local: *db.LocalDb) !void {
     try local.exec(AGGREGATES_DDL, .{});
     const part = try computeLocalPart(alloc, local);
-    const counts = try std.fmt.allocPrint(alloc, "[{d},{d},{d},{d}]", .{ part.documents, part.publications, part.embeddings, part.bridgyfed });
+    const counts = try alloc.print("[{d},{d},{d},{d}]", .{ part.documents, part.publications, part.embeddings, part.bridgyfed });
     try putAggregate(local, AGG_COUNTS, counts);
     try putAggregate(local, AGG_PLATFORMS, part.platforms_json);
     try putAggregate(local, AGG_TAGS, part.tags_json);
@@ -986,24 +986,24 @@ test "timeline sql buckets on the requested field column" {
     inline for (.{ TimelineRange.d7, TimelineRange.d30, TimelineRange.d90, TimelineRange.y1, TimelineRange.all_time }) |range| {
         inline for (.{ TimelineField.indexed, TimelineField.created }) |field| {
             const q = comptime range.sql(field.column());
-            try std.testing.expect(std.mem.indexOf(u8, q, field.column()) != null);
+            try std.testing.expect(std.mem.find(u8, q, field.column()) != null);
             // the opposite column must never leak in
             const other = if (field == .indexed) "created_at" else "indexed_at";
-            try std.testing.expect(std.mem.indexOf(u8, q, other) == null);
+            try std.testing.expect(std.mem.find(u8, q, other) == null);
         }
     }
 }
 
 test "all-time created_at buckets yearly with a pre-2000 junk floor" {
     const q = comptime TimelineRange.all_time.sql(TimelineField.created.column());
-    try std.testing.expect(std.mem.indexOf(u8, q, "strftime('%Y-01-01'") != null);
-    try std.testing.expect(std.mem.indexOf(u8, q, ">= '2000-01-01'") != null);
+    try std.testing.expect(std.mem.find(u8, q, "strftime('%Y-01-01'") != null);
+    try std.testing.expect(std.mem.find(u8, q, ">= '2000-01-01'") != null);
     try std.testing.expectEqualStrings("yearly", bucketLabelFor(.all_time, .created));
 
     // indexed_at all-time stays monthly with no floor
     const qi = comptime TimelineRange.all_time.sql(TimelineField.indexed.column());
-    try std.testing.expect(std.mem.indexOf(u8, qi, "strftime('%Y-%m-01'") != null);
-    try std.testing.expect(std.mem.indexOf(u8, qi, "2000-01-01") == null);
+    try std.testing.expect(std.mem.find(u8, qi, "strftime('%Y-%m-01'") != null);
+    try std.testing.expect(std.mem.find(u8, qi, "2000-01-01") == null);
     try std.testing.expectEqualStrings("monthly", bucketLabelFor(.all_time, .indexed));
 }
 

@@ -243,11 +243,11 @@ fn doRequest(self: *Client, span_name: []const u8, sql_for_log: []const u8, body
     defer last_request_completed_s.store(nowSeconds(self.io), .monotonic);
 
     var url_buf: [URL_BUF_SIZE]u8 = undefined;
-    const url = std.fmt.bufPrint(&url_buf, "https://{s}/v2/pipeline", .{self.url}) catch
+    const url = mem.print(&url_buf, "https://{s}/v2/pipeline", .{self.url}) catch
         return error.UrlTooLong;
 
     var auth_buf: [AUTH_BUF_SIZE]u8 = undefined;
-    const auth = std.fmt.bufPrint(&auth_buf, "Bearer {s}", .{self.token}) catch
+    const auth = mem.print(&auth_buf, "Bearer {s}", .{self.token}) catch
         return error.AuthTooLong;
 
     var attempt: u32 = 0;
@@ -542,7 +542,7 @@ fn toTypedValues(allocator: Allocator, args: []const RuntimeValue) ![]const Wire
         values[i] = switch (args[i]) {
             .text => |s| .{ .type = "text", .value = s },
             .int => |n| blk: {
-                const s = try std.fmt.allocPrint(allocator, "{d}", .{n});
+                const s = try allocator.print("{d}", .{n});
                 break :blk .{ .type = "integer", .value = s };
             },
             .null_value => .{ .type = "null", .value = null },
@@ -826,7 +826,7 @@ test "fetchEvictRetry recovers from a dead pooled connection" {
     defer server.stop(io);
 
     var url_buf: [64]u8 = undefined;
-    const url = try std.fmt.bufPrint(&url_buf, "http://127.0.0.1:{d}/", .{server.port});
+    const url = try mem.print(&url_buf, "http://127.0.0.1:{d}/", .{server.port});
 
     var http_client: http.Client = .{ .allocator = std.testing.allocator, .io = io };
     defer http_client.deinit();
@@ -909,7 +909,7 @@ test "fetchBounded cancels a hung request instead of blocking forever" {
     defer server.stop(io);
 
     var url_buf: [64]u8 = undefined;
-    const url = try std.fmt.bufPrint(&url_buf, "http://127.0.0.1:{d}/", .{server.port});
+    const url = try mem.print(&url_buf, "http://127.0.0.1:{d}/", .{server.port});
 
     var http_client: http.Client = .{ .allocator = std.testing.allocator, .io = io };
     defer http_client.deinit();

@@ -104,18 +104,18 @@ pub fn run(allocator: Allocator, io: Io) !void {
     };
 
     const build_dir = getenv("BUILD_DIR") orelse "/tmp/leaflet-build";
-    _ = std.c.mkdir(@ptrCast((std.fmt.allocPrintSentinel(allocator, "{s}", .{build_dir}, 0) catch return error.OutOfMemory).ptr), 0o755);
+    _ = std.c.mkdir(@ptrCast((allocator.printSentinel("{s}", .{build_dir}, 0) catch return error.OutOfMemory).ptr), 0o755);
 
     var id_buf: [48]u8 = undefined;
     const nanos: u64 = @intCast(@mod(Io.Timestamp.now(io, .real).nanoseconds, 65536));
-    const build_id = try std.fmt.bufPrint(&id_buf, "b{d}-{x:0>4}", .{ started_s, nanos });
+    const build_id = try std.mem.print(&id_buf, "b{d}-{x:0>4}", .{ started_s, nanos });
 
-    const db_path = try std.fmt.allocPrint(allocator, "{s}/replica.db", .{build_dir});
-    const manifest_path = try std.fmt.allocPrint(allocator, "{s}/manifest.json", .{build_dir});
+    const db_path = try allocator.print("{s}/replica.db", .{build_dir});
+    const manifest_path = try allocator.print("{s}/manifest.json", .{build_dir});
 
     // fresh scratch file every run — stale partial builds must not leak in
     for ([_][]const u8{ "", "-wal", "-shm" }) |suffix| {
-        const path = try std.fmt.allocPrintSentinel(allocator, "{s}{s}", .{ db_path, suffix }, 0);
+        const path = try allocator.printSentinel("{s}{s}", .{ db_path, suffix }, 0);
         _ = std.c.unlink(path.ptr);
     }
 
@@ -159,7 +159,7 @@ pub fn run(allocator: Allocator, io: Io) !void {
     // incrementally from the build start, not from epoch
     {
         var ts_buf: [20]u8 = undefined;
-        const ts_str = std.fmt.bufPrint(&ts_buf, "{d}", .{started_s}) catch "0";
+        const ts_str = std.mem.print(&ts_buf, "{d}", .{started_s}) catch "0";
         try conn.exec("INSERT OR REPLACE INTO sync_meta (key, value) VALUES ('last_sync', ?)", .{ts_str});
     }
 
@@ -237,7 +237,7 @@ pub fn run(allocator: Allocator, io: Io) !void {
 
     {
         logfire.info("builder: phase=compact", .{});
-        const path_z = try std.fmt.allocPrintSentinel(allocator, "{s}", .{db_path}, 0);
+        const path_z = try allocator.printSentinel("{s}", .{db_path}, 0);
         const solo = try zqlite.open(path_z.ptr, zqlite.OpenFlags.ReadWrite);
         defer solo.close();
 
@@ -266,14 +266,14 @@ pub fn run(allocator: Allocator, io: Io) !void {
         .prod => "",
         .staging => "staging/",
     };
-    const snapshot_key = try std.fmt.allocPrint(allocator, "{s}builds/{s}/replica.db", .{ prefix, build_id });
-    const manifest_key = try std.fmt.allocPrint(allocator, "{s}builds/{s}/manifest.json", .{ prefix, build_id });
+    const snapshot_key = try allocator.print("{s}builds/{s}/replica.db", .{ prefix, build_id });
+    const manifest_key = try allocator.print("{s}builds/{s}/manifest.json", .{ prefix, build_id });
     const latest_key: []const u8 = switch (channel) {
         .prod => "latest.json",
         .staging => "latest.staging.json",
     };
 
-    const manifest = try std.fmt.allocPrint(allocator,
+    const manifest = try allocator.print(
         \\{{
         \\  "manifest_version": {d},
         \\  "schema_version": {d},
@@ -377,11 +377,11 @@ fn compactFile(solo: zqlite.Conn) !void {
 
 test "compact a file through the final checkpoint after using temporary tag storage" {
     var path_buf: [96]u8 = undefined;
-    const path = try std.fmt.bufPrintSentinel(&path_buf, "/tmp/pub-compact-{d}.db", .{std.c.getpid()}, 0);
+    const path = try std.mem.printSentinel(&path_buf, "/tmp/pub-compact-{d}.db", .{std.c.getpid()}, 0);
     defer {
         var aux: [110]u8 = undefined;
         inline for (.{ "", "-wal", "-shm", "-journal" }) |suffix| {
-            const file = std.fmt.bufPrintSentinel(&aux, "{s}{s}", .{ path, suffix }, 0) catch unreachable;
+            const file = std.mem.printSentinel(&aux, "{s}{s}", .{ path, suffix }, 0) catch unreachable;
             _ = std.c.unlink(file.ptr);
         }
     }

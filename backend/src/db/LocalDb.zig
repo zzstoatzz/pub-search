@@ -95,8 +95,8 @@ fn deleteDbFiles(path: []const u8) void {
     var wal_buf: [260]u8 = undefined;
     var shm_buf: [260]u8 = undefined;
     if (path.len < 252) {
-        const wal_path = std.fmt.bufPrint(&wal_buf, "{s}-wal", .{path}) catch return;
-        const shm_path = std.fmt.bufPrint(&shm_buf, "{s}-shm", .{path}) catch return;
+        const wal_path = std.mem.print(&wal_buf, "{s}-wal", .{path}) catch return;
+        const shm_path = std.mem.print(&shm_buf, "{s}-shm", .{path}) catch return;
         unlinkPath(wal_path);
         unlinkPath(shm_path);
     }
@@ -598,7 +598,7 @@ fn hasColumn(c: zqlite.Conn, table: []const u8, column: []const u8) bool {
 fn addColumnIfMissing(c: zqlite.Conn, table: []const u8, column: []const u8, decl: []const u8) void {
     if (hasColumn(c, table, column)) return;
     var buf: [256]u8 = undefined;
-    const sql = std.fmt.bufPrint(&buf, "ALTER TABLE {s} ADD COLUMN {s} {s}", .{ table, column, decl }) catch {
+    const sql = std.mem.print(&buf, "ALTER TABLE {s} ADD COLUMN {s} {s}", .{ table, column, decl }) catch {
         std.debug.print("local db: ALTER format failed for {s}.{s}\n", .{ table, column });
         return;
     };
@@ -753,7 +753,7 @@ test "snapshot stats count embeddings with a covering index" {
     try local.createSchema();
     const row = (try c.row("EXPLAIN QUERY PLAN SELECT COUNT(*) FROM documents WHERE embedded_at IS NOT NULL", .{})).?;
     defer row.deinit();
-    try std.testing.expect(std.mem.indexOf(u8, row.text(3), "COVERING INDEX idx_documents_embedded_at") != null);
+    try std.testing.expect(std.mem.find(u8, row.text(3), "COVERING INDEX idx_documents_embedded_at") != null);
 }
 
 test "read pool: concurrent nested queries never deadlock and never leak" {
@@ -904,7 +904,7 @@ test "compact tags preserve URI lookups across vacuum and reopening" {
     try std.testing.expectEqualStrings("u1x,u1y,u2x", row.text(0));
     var plan = try c.rows("EXPLAIN QUERY PLAN SELECT tag FROM document_tags WHERE document_uri = ?", .{"u1"});
     defer plan.deinit();
-    while (try plan.next()) |step| try std.testing.expect(std.mem.indexOf(u8, step.text(3), "SCAN ") == null);
+    while (try plan.next()) |step| try std.testing.expect(std.mem.find(u8, step.text(3), "SCAN ") == null);
 }
 
 test "compact tags refuse to lose an orphan" {

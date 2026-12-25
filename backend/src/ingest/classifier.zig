@@ -321,10 +321,10 @@ fn seedBannedRegistry(conn: zqlite.Conn) void {
         };
         // note format: "drivepatents.com patent bot" — first token is the site,
         // the rest describes what it is.
-        const site = if (std.mem.indexOfScalar(u8, entry.note, ' ')) |sp| entry.note[0..sp] else entry.note;
-        const kind = if (std.mem.indexOfScalar(u8, entry.note, ' ')) |sp| entry.note[sp + 1 ..] else "bulk-generated mirror";
+        const site = if (std.mem.findScalar(u8, entry.note, ' ')) |sp| entry.note[0..sp] else entry.note;
+        const kind = if (std.mem.findScalar(u8, entry.note, ' ')) |sp| entry.note[sp + 1 ..] else "bulk-generated mirror";
         var reason_buf: [256]u8 = undefined;
-        const reason = std.fmt.bufPrint(&reason_buf, "hand-banned {s} — evidence in docs/exclusions.md", .{kind}) catch entry.note;
+        const reason = std.mem.print(&reason_buf, "hand-banned {s} — evidence in docs/exclusions.md", .{kind}) catch entry.note;
         // row upsert is unconditional (refreshes site/reason wording); the
         // stream emit happens once — re-emitting on every boot would be spam.
         conn.exec(
@@ -1010,7 +1010,7 @@ fn fetchReviewMaterial(allocator: Allocator, did: []const u8) ![VOTES][]const u8
 fn fetchVoteMaterial(allocator: Allocator, did: []const u8, vote: usize) ![]const u8 {
     const client = db.getClient() orelse return error.NoClient;
     var vote_buf: [20]u8 = undefined;
-    const vote_text = try std.fmt.bufPrint(&vote_buf, "{d}", .{vote});
+    const vote_text = try std.mem.print(&vote_buf, "{d}", .{vote});
     var result = try client.query(VOTE_MATERIAL_SQL, .{ did, vote_text, vote_text });
     defer result.deinit();
     const first = result.first() orelse return error.NoSamples;
@@ -1065,7 +1065,7 @@ fn modelRequest(allocator: Allocator, cfg: ReviewCfg, prompt: []const u8) ![]con
     // the older `max_tokens` and think out loud, so both get room. Anthropic
     // takes `max_tokens` and its newer models reject sampling too. the vote
     // is a majority of three, so determinism buys nothing anyway.
-    const openai_dot_com = cfg.provider == .openai and std.mem.indexOf(u8, cfg.url, "openai.com") != null;
+    const openai_dot_com = cfg.provider == .openai and std.mem.find(u8, cfg.url, "openai.com") != null;
     if (openai_dot_com) {
         try jw.objectField("max_completion_tokens");
         try jw.write(6000);
@@ -1106,7 +1106,7 @@ fn callModel(allocator: Allocator, cfg: ReviewCfg, io: Io, prompt: []const u8) !
     defer allocator.free(payload);
 
     var auth_buf: [256]u8 = undefined;
-    const auth = std.fmt.bufPrint(&auth_buf, "Bearer {s}", .{cfg.key}) catch return error.AuthTooLong;
+    const auth = std.mem.print(&auth_buf, "Bearer {s}", .{cfg.key}) catch return error.AuthTooLong;
     const anthropic_headers = [_]http.Header{
         .{ .name = "x-api-key", .value = cfg.key },
         .{ .name = "anthropic-version", .value = "2023-06-01" },
@@ -1203,7 +1203,7 @@ fn parseVerdict(allocator: Allocator, response: []const u8) ?Verdict {
     var pos: ?usize = null;
     var machine = false;
     inline for (.{ "\"machine\": true", "\"machine\":true" }) |needle| {
-        if (std.mem.lastIndexOf(u8, s, needle)) |i| {
+        if (std.mem.findLast(u8, s, needle)) |i| {
             if (pos == null or i > pos.?) {
                 pos = i;
                 machine = true;
@@ -1211,7 +1211,7 @@ fn parseVerdict(allocator: Allocator, response: []const u8) ?Verdict {
         }
     }
     inline for (.{ "\"machine\": false", "\"machine\":false" }) |needle| {
-        if (std.mem.lastIndexOf(u8, s, needle)) |i| {
+        if (std.mem.findLast(u8, s, needle)) |i| {
             if (pos == null or i > pos.?) {
                 pos = i;
                 machine = false;
@@ -1224,9 +1224,9 @@ fn parseVerdict(allocator: Allocator, response: []const u8) ?Verdict {
     // opening brace, extending past '}' chars that turn out to be inside the
     // reason text. Best-effort; missing reason still returns the verdict.
     var reason: []const u8 = "";
-    if (std.mem.lastIndexOfScalar(u8, s[0..pos.?], '{')) |start| {
+    if (std.mem.findScalarLast(u8, s[0..pos.?], '{')) |start| {
         var from = pos.?;
-        while (std.mem.indexOfScalarPos(u8, s, from, '}')) |close| {
+        while (std.mem.findScalarPos(u8, s, from, '}')) |close| {
             if (json.parseFromSliceLeaky(json.Value, a, s[start .. close + 1], .{})) |inner| {
                 if (inner == .object) {
                     if (inner.object.get("reason")) |rv| {

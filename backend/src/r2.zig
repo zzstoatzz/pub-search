@@ -30,7 +30,7 @@ pub fn configure(gpa: Allocator, io: Io) Error!Config {
     const akid = std.c.getenv("INDEX_R2_ACCESS_KEY_ID") orelse return Error.MissingR2Config;
     const secret = std.c.getenv("INDEX_R2_SECRET_ACCESS_KEY") orelse return Error.MissingR2Config;
 
-    const content = std.fmt.allocPrint(gpa,
+    const content = gpa.print(
         \\[r2]
         \\type = s3
         \\provider = Cloudflare
@@ -89,7 +89,7 @@ fn run(io: Io, argv: []const []const u8) Error!void {
 
 /// Upload local_path → r2:<bucket>/<object_key>.
 pub fn upload(gpa: Allocator, io: Io, cfg: Config, local_path: []const u8, object_key: []const u8) !void {
-    const remote = try std.fmt.allocPrint(gpa, "r2:{s}/{s}", .{ cfg.bucket, object_key });
+    const remote = try gpa.print("r2:{s}/{s}", .{ cfg.bucket, object_key });
     defer gpa.free(remote);
     logfire.info("r2: upload {s} -> {s}", .{ local_path, remote });
     try run(io, &.{ rcloneBin(), "--config", cfg.config_path, "copyto", local_path, remote });
@@ -97,7 +97,7 @@ pub fn upload(gpa: Allocator, io: Io, cfg: Config, local_path: []const u8, objec
 
 /// Download r2:<bucket>/<object_key> → local_path.
 pub fn download(gpa: Allocator, io: Io, cfg: Config, object_key: []const u8, local_path: []const u8) !void {
-    const remote = try std.fmt.allocPrint(gpa, "r2:{s}/{s}", .{ cfg.bucket, object_key });
+    const remote = try gpa.print("r2:{s}/{s}", .{ cfg.bucket, object_key });
     defer gpa.free(remote);
     logfire.info("r2: download {s} -> {s}", .{ remote, local_path });
     try run(io, &.{ rcloneBin(), "--config", cfg.config_path, "copyto", remote, local_path });
@@ -108,7 +108,7 @@ pub fn download(gpa: Allocator, io: Io, cfg: Config, object_key: []const u8, loc
 /// evicts the page cache, turning sub-ms FTS queries into tens of seconds
 /// (2026-08-05). `bwlimit` uses rclone units, e.g. "12M" = 12 MiB/s.
 pub fn downloadPaced(gpa: Allocator, io: Io, cfg: Config, object_key: []const u8, local_path: []const u8, bwlimit: []const u8) !void {
-    const remote = try std.fmt.allocPrint(gpa, "r2:{s}/{s}", .{ cfg.bucket, object_key });
+    const remote = try gpa.print("r2:{s}/{s}", .{ cfg.bucket, object_key });
     defer gpa.free(remote);
     logfire.info("r2: download {s} -> {s} (bwlimit={s})", .{ remote, local_path, bwlimit });
     try run(io, &.{ rcloneBin(), "--config", cfg.config_path, "--bwlimit", bwlimit, "copyto", remote, local_path });

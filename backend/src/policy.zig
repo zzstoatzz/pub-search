@@ -32,7 +32,7 @@ fn parseBannedEntries(comptime data: []const u8) []const BannedEntry {
         var list: []const BannedEntry = &.{};
         var lines = std.mem.splitScalar(u8, data, '\n');
         while (lines.next()) |raw| {
-            const hash = std.mem.indexOfScalar(u8, raw, '#');
+            const hash = std.mem.findScalar(u8, raw, '#');
             const code = if (hash) |h| raw[0..h] else raw;
             const did = std.mem.trim(u8, code, " \t\r");
             if (did.len == 0) continue;

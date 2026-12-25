@@ -572,7 +572,7 @@ fn fetchTopAuthorCascadeTurso(alloc: Allocator, window: Window, pool_size: i64) 
     // c.query positional bindings are []const u8; SQLite parses LIMIT ? from
     // a numeric string fine.
     var pool_buf: [16]u8 = undefined;
-    const pool_str = try std.fmt.bufPrint(&pool_buf, "{d}", .{pool_size});
+    const pool_str = try std.mem.print(&pool_buf, "{d}", .{pool_size});
     var res = c.query(RecommendedByTopAuthorsQuery.positional, &.{ date_mod, pool_str }) catch return failEnvelope(&output);
     defer res.deinit();
 
