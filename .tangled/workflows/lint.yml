@@ -1,15 +1,16 @@
 when:
-  - event: ["push", "pull_request"]
+  - event: ["push"]
     branch: main
 
-engine: nixery
-
-dependencies:
-  nixpkgs/nixpkgs-unstable:
-    - git
-    - prek
-    - zig_0_17
+engine: kubernetes
+clone:
+  depth: 1
+  tags: false
+  submodules: false
 
 steps:
   - name: zig fmt and tidy
-    command: prek run -a --show-diff-on-failure
+    command: |
+      set -euo pipefail
+      source /opt/ci/zig-hooks.sh
+      prek run -a --show-diff-on-failure
