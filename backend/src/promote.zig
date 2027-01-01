@@ -11,7 +11,8 @@
 //! the boot path uses) and swaps the serving pointer with no restart.
 //! Deploy boots still adopt any staged .new via adoptPending, and a
 //! failed swap falls back to exit(0)+restart. The previous snapshot is
-//! kept as `local.db.prev` for one-command rollback.
+//! kept as `local.db.prev` for one-command rollback, until a download needs
+//! its space (see DiskPlan).
 //!
 //! Promotion REJECTS, it never best-effort attaches: any gate failure
 //! deletes the .part and logs; serving continues on the current snapshot.
@@ -207,6 +208,33 @@ fn fitsOnDisk(byte_size: u64, free_bytes: u64) bool {
     return free_bytes >= byte_size +| DISK_HEADROOM_BYTES;
 }
 
+/// What the next download needs from the volume. The rollback copy goes only
+/// when that is enough to make the build fit: adoption renames the live file
+/// over it anyway, so dropping it early costs rollback for one staging run.
+const DiskPlan = enum { fits, drop_prev, refuse };
+
+fn planDisk(byte_size: u64, free_bytes: u64, prev_bytes: u64) DiskPlan {
+    if (fitsOnDisk(byte_size, free_bytes)) return .fits;
+    if (fitsOnDisk(byte_size, free_bytes +| prev_bytes)) return .drop_prev;
+    return .refuse;
+}
+
+fn fileSize(io: Io, path: []const u8) u64 {
+    const file = Io.Dir.openFileAbsolute(io, path, .{}) catch return 0;
+    defer file.close(io);
+    const st = file.stat(io) catch return 0;
+    return st.size;
+}
+
+/// Delete the rollback copy and its manifest sidecar, never the live pair.
+fn dropPrev(allocator: Allocator, live: []const u8) void {
+    inline for (.{ ".prev", ".prev.manifest.json" }) |suffix| {
+        const path = allocator.print("{s}{s}", .{ live, suffix }) catch return;
+        defer allocator.free(path);
+        unlinkZ(allocator, path);
+    }
+}
+
 // std has no statvfs binding; the trailing pad absorbs any libc fields
 // this declaration does not name.
 const Statvfs = switch (builtin.os.tag) {
@@ -338,7 +366,17 @@ fn checkOnce(allocator: Allocator, io: Io) !void {
     // the volume holds live + .prev + .part at peak; a download that cannot
     // fit fails inside rclone, whose stderr never reaches logfire
     const volume_dir = try arena.printSentinel("{s}", .{std.Io.Dir.path.dirname(live) orelse "."}, 0);
-    if (freeBytes(volume_dir.ptr)) |free| {
+    if (freeBytes(volume_dir.ptr)) |free_before| {
+        var free = free_before;
+        const prev_bytes = fileSize(io, try arena.print("{s}.prev", .{live}));
+        if (planDisk(m.byte_size, free, prev_bytes) == .drop_prev) {
+            dropPrev(arena, live);
+            // measured again, not assumed: an open handle keeps the blocks
+            free = freeBytes(volume_dir.ptr) orelse free_before;
+            logfire.warn("promote: dropped rollback copy {s}.prev ({d}MB) to fit build {s}: {d}MB free before, {d}MB after", .{
+                live, prev_bytes >> 20, m.build_id, free_before >> 20, free >> 20,
+            });
+        }
         if (!fitsOnDisk(m.byte_size, free)) {
             logfire.err("promote: GATE FAIL disk space: build {s} needs {d}MB plus {d}MB headroom in {s}, {d}MB free — extend the volume", .{
                 m.build_id, m.byte_size >> 20, DISK_HEADROOM_BYTES >> 20, volume_dir, free >> 20,
@@ -734,6 +772,42 @@ test "disk gate: snapshot must fit with headroom to spare" {
     try std.testing.expect(!fitsOnDisk(gb, gb + DISK_HEADROOM_BYTES - 1));
     try std.testing.expect(!fitsOnDisk(gb, gb)); // 2026-11-13: 3GB volume, no room for the .part
     try std.testing.expect(!fitsOnDisk(std.math.maxInt(u64), std.math.maxInt(u64) - 1));
+}
+
+test "disk plan: rollback copy goes only when that makes the build fit" {
+    const mb: u64 = 1 << 20;
+    const build = 1828 * mb;
+    const need = build + DISK_HEADROOM_BYTES;
+    try std.testing.expectEqual(DiskPlan.fits, planDisk(build, need, 1821 * mb));
+    try std.testing.expectEqual(DiskPlan.drop_prev, planDisk(build, need - 1, 1821 * mb));
+    try std.testing.expectEqual(DiskPlan.drop_prev, planDisk(build, 1844 * mb, 1790 * mb)); // 2027-01-01: 6GB volume, 48MB short
+    try std.testing.expectEqual(DiskPlan.drop_prev, planDisk(build, need - mb, mb)); // exactly enough
+    try std.testing.expectEqual(DiskPlan.refuse, planDisk(build, need - mb, mb - 1)); // not enough even without it: keep it
+    try std.testing.expectEqual(DiskPlan.refuse, planDisk(build, need - 1, 0)); // no rollback copy to drop
+}
+
+test "dropping the rollback copy leaves the live snapshot alone" {
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+    var live_buf: [96]u8 = undefined;
+    const live = testDbPath(&live_buf, "promote-drop-prev");
+    const suffixes = .{ "", ".manifest.json", ".prev", ".prev.manifest.json" };
+    var paths: [suffixes.len][]const u8 = undefined;
+    var made: usize = 0;
+    defer for (paths[0..made]) |p| {
+        unlinkZ(gpa, p);
+        gpa.free(p);
+    };
+    inline for (suffixes, 0..) |suffix, i| {
+        paths[i] = try gpa.print("{s}{s}", .{ live, suffix });
+        made += 1;
+        try writeFile(io, paths[i], "data");
+        try std.testing.expectEqual(@as(u64, 4), fileSize(io, paths[i]));
+    }
+
+    dropPrev(gpa, live);
+
+    for (paths, [_]u64{ 4, 4, 0, 0 }) |p, want| try std.testing.expectEqual(want, fileSize(io, p));
 }
 
 test "free space reads a plausible figure from the real filesystem" {

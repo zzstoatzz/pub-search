@@ -131,7 +131,10 @@ key properties, mostly stolen from typeahead:
   sha256-verified at stage time — adopt restarts cost ~1 second of db open.
 - **rollback is a file rename**, not a debugging session:
   `mv local.db.prev local.db.new` + restart. or disable the watcher flag
-  and the system freezes on the current snapshot indefinitely.
+  and the system freezes on the current snapshot indefinitely. the volume
+  holds live + .prev + the download at peak; when that doesn't fit, the watcher
+  deletes .prev first and logs it, so until the new build is adopted the
+  rollback is a re-download from R2.
 
 observability: `GET /snapshot` reports the serving manifest. Evaluate its age
 against the configured adoption window, not the historical hourly cadence.
