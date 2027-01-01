@@ -56,3 +56,5 @@ the FTS5 unicode61 tokenizer treats any non-alphanumeric character as a separato
 - `crypto-casino` → matches "crypto" and "casino" separately
 - `don't` → matches "don" and "t"
 - `foo.bar` → matches "foo" and "bar"
+
+words can be in any script, and accents are ignored: `cafe` and `café` find the same documents. Chinese and Japanese are the weak spot: the index splits only on spaces and punctuation, so `日記` finds text where a run of characters starts with 日記, not where it sits in the middle of one. semantic search has no such limit.

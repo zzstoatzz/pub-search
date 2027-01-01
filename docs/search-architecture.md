@@ -66,7 +66,7 @@ key decisions (see [search-syntax.md](search-syntax.md) for the user-facing refe
 - **OR between terms** for better recall (deliberate, see commit 35ad4b5)
 - **quoted phrases** passed through to FTS5 for exact matching
 - **prefix match on last word** for type-ahead feel (bare words only, not phrases)
-- **unicode61 tokenizer** splits on non-alphanumeric (we match this in buildFtsQuery)
+- **unicode61 tokenizer** splits on non-alphanumeric. buildFtsQuery splits on ASCII and common Unicode punctuation and leaves every other character to the tokenizer
 - **one relevance score**: `docScore()` in `search.zig` is
   `bm25(<fts table>, 0, 2, 1)`, a title match counting twice a body match.
   every text query over document content orders by it, on the replica, the
